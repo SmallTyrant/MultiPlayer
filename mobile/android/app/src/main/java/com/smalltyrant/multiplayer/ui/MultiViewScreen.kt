@@ -23,7 +23,16 @@ import com.smalltyrant.multiplayer.state.MultiViewViewModel
 fun MultiViewScreen(viewModel: MultiViewViewModel) {
     val state by viewModel.uiState.collectAsState()
     val config = LocalConfiguration.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Pre-warm live chat WebViews in the background as soon as streams load so tapping "채팅" is instant!
+    val activeVideoIds = state.activeSlots.mapNotNull { it.videoId }
+    LaunchedEffect(activeVideoIds) {
+        activeVideoIds.forEach { vid ->
+            ChatWebViewPool.preload(context, vid)
+        }
+    }
 
     // Detect Bar phone (< 600dp) vs Unfolded Foldable / Tablet (>= 600dp) dynamically on fold/rotate
     val detectedFormFactor = if (config.screenWidthDp >= 600) {

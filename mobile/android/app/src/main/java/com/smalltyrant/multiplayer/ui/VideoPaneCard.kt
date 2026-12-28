@@ -153,6 +153,38 @@ fun VideoPaneCard(
                 }
             }
 
+            // Always-accessible 1-tap slim Chat pill when overlay is hidden (zero tap-to-reveal delay!)
+            if (slot.hasStream && !showOverlay && slot.mode == PanePlaybackMode.NATIVE_EXOPLAYER) {
+                Surface(
+                    onClick = onOpenChat,
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isChatActiveForThisSlot) AccentCyan else Color(0x99121824),
+                    border = BorderStroke(1.dp, Color(0x44FFFFFF)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.ChatBubbleOutline,
+                            contentDescription = "채팅",
+                            tint = if (isChatActiveForThisSlot) Color(0xFF07131D) else Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "채팅",
+                            color = if (isChatActiveForThisSlot) Color(0xFF07131D) else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
             // Modern Floating Overlay Controls (always show slim top chat button when streaming)
             if (slot.hasStream) {
                 AnimatedVisibility(

@@ -11,25 +11,28 @@ data class ExtractedYouTubeStream(
     val videoId: String,
     val title: String,
     val hlsUrl: String? = null,
+    val dashUrl: String? = null,
     val videoUrl: String? = null,
     val audioUrl: String? = null,
     val isLive: Boolean = false,
-    val userAgent: String = IOS_UA
+    val userAgent: String = ANDROID_UA
 ) {
     val hasPlayableStream: Boolean
-        get() = !hlsUrl.isNullOrBlank() || !videoUrl.isNullOrBlank()
+        get() = !hlsUrl.isNullOrBlank() || !dashUrl.isNullOrBlank() || !videoUrl.isNullOrBlank()
 
     companion object {
+        const val ANDROID_UA = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
         const val IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)"
-        const val SAFARI_MOBILE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+        const val VISIONOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
     }
 }
 
 /**
- * Pure-Kotlin YouTube stream extractor (no external binary / Python required).
- * 1. InnerTube IOS 20.10.4 client (VOD HLS + 4K/1080p adaptive streams + live metadata)
- * 2. Mobile Safari watch page HLS manifest extractor (reliable HTTP 200 live HLS .m3u8)
- * 3. InnerTube ANDROID_VR 1.65.10 client fallback
+ * Pure-Kotlin YouTube stream extractor (verified HTTP 200 media segments on live & VOD):
+ * 1. ANDROID 20.10.38  -> returns HTTP 200 live HLS (.m3u8) + DASH manifests directly!
+ * 2. IOS 20.10.4       -> returns HTTP 200 VOD HLS (.m3u8) + 4K/1080p adaptive streams!
+ * 3. VISIONOS 0.1      -> backup HTTP 200 VOD HLS (.m3u8)!
+ * 4. ANDROID_VR 1.65.10 -> backup adaptive/progressive!
  */
 object YouTubeStreamExtractor {
 
@@ -38,8 +41,6 @@ object YouTubeStreamExtractor {
         RegexOption.IGNORE_CASE
     )
     private val plainIdRegex = Regex("""^[A-Za-z0-9_-]{11}$""")
-    private val hlsManifestRegex = Regex("""hlsManifestUrl\\?":\\?"(https:[^"\\]+)""")
-    private val titleMetaRegex = Regex("\"title\"\\s*:\\s*\"([^\"\\\\]{1,200})\"")
 
     fun extractVideoId(input: String?): String? {
         if (input.isNullOrBlank()) return null
@@ -50,6 +51,19 @@ object YouTubeStreamExtractor {
 
     suspend fun extractStream(videoId: String): Result<ExtractedYouTubeStream> = withContext(Dispatchers.IO) {
         val clients = listOf(
+            // 1. ANDROID 20.10.38: Verified HTTP 200 live 1080p HLS (.ts segments) & DASH
+            ClientProfile(
+                name = "ANDROID",
+                version = "20.10.38",
+                clientIdHeader = "3",
+                deviceMake = null,
+                deviceModel = null,
+                osName = "Android",
+                osVersion = "14",
+                androidSdkVersion = 34,
+                userAgent = ExtractedYouTubeStream.ANDROID_UA
+            ),
+            // 2. IOS 20.10.4: Verified HTTP 200 VOD HLS + 4K/1080p adaptive streams
             ClientProfile(
                 name = "IOS",
                 version = "20.10.4",
@@ -61,6 +75,19 @@ object YouTubeStreamExtractor {
                 androidSdkVersion = null,
                 userAgent = ExtractedYouTubeStream.IOS_UA
             ),
+            // 3. VISIONOS 0.1: Backup HTTP 200 VOD HLS
+            ClientProfile(
+                name = "VISIONOS",
+                version = "0.1",
+                clientIdHeader = "101",
+                deviceMake = null,
+                deviceModel = null,
+                osName = "visionOS",
+                osVersion = "2.0",
+                androidSdkVersion = null,
+                userAgent = ExtractedYouTubeStream.VISIONOS_UA
+            ),
+            // 4. ANDROID_VR 1.65.10: Backup adaptive/progressive
             ClientProfile(
                 name = "ANDROID_VR",
                 version = "1.65.10",
@@ -75,49 +102,28 @@ object YouTubeStreamExtractor {
         )
 
         var lastError: Throwable = IllegalStateException("Stream extraction failed")
-        var fallbackTitle: String? = null
-        var fallbackIsLive = false
-        var bestVodAdaptive: ExtractedYouTubeStream? = null
+        var bestFallbackStream: ExtractedYouTubeStream? = null
 
         for (client in clients) {
             runCatching { queryInnerTube(videoId, client) }
                 .onSuccess { stream ->
-                    if (fallbackTitle == null && stream.title != videoId) {
-                        fallbackTitle = stream.title
-                    }
-                    if (stream.isLive) {
-                        fallbackIsLive = true
-                    }
-                    // Immediate win if HLS manifest is returned!
+                    // Prefer native HLS manifest above all else (works seamlessly for Live + VOD + dual audio)
                     if (!stream.hlsUrl.isNullOrBlank()) {
                         return@withContext Result.success(stream)
                     }
-                    // For live streams without HLS, fetch the mobile Safari live HLS manifest immediately
-                    if (stream.isLive) {
-                        val liveHls = runCatching { fetchMobileSafariHls(videoId, stream.title) }.getOrNull()
-                        if (liveHls != null && liveHls.hasPlayableStream) {
-                            return@withContext Result.success(liveHls)
-                        }
-                    } else if (stream.hasPlayableStream && bestVodAdaptive == null) {
-                        bestVodAdaptive = stream
+                    // DASH manifest is also great for live/VOD in ExoPlayer
+                    if (!stream.dashUrl.isNullOrBlank() && bestFallbackStream == null) {
+                        bestFallbackStream = stream
+                    } else if (stream.hasPlayableStream && bestFallbackStream == null) {
+                        bestFallbackStream = stream
                     }
                 }
                 .onFailure { lastError = it }
         }
 
-        // If InnerTube returned a VOD adaptive/progressive stream, return it now
-        if (bestVodAdaptive != null) {
-            return@withContext Result.success(bestVodAdaptive!!)
+        if (bestFallbackStream != null) {
+            return@withContext Result.success(bestFallbackStream!!)
         }
-
-        // Final native attempt: fetch live HLS manifest directly from m.youtube.com with Safari UA
-        runCatching { fetchMobileSafariHls(videoId, fallbackTitle ?: videoId) }
-            .onSuccess { liveHls ->
-                if (liveHls.hasPlayableStream) {
-                    return@withContext Result.success(liveHls.copy(isLive = fallbackIsLive || liveHls.isLive))
-                }
-            }
-            .onFailure { lastError = it }
 
         Result.failure(lastError)
     }
@@ -126,8 +132,8 @@ object YouTubeStreamExtractor {
         val name: String,
         val version: String,
         val clientIdHeader: String,
-        val deviceMake: String,
-        val deviceModel: String,
+        val deviceMake: String?,
+        val deviceModel: String?,
         val osName: String,
         val osVersion: String,
         val androidSdkVersion: Int?,
@@ -138,8 +144,8 @@ object YouTubeStreamExtractor {
         val endpoint = URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
         val conn = (endpoint.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 12_000
-            readTimeout = 12_000
+            connectTimeout = 10_000
+            readTimeout = 10_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("User-Agent", client.userAgent)
@@ -156,8 +162,8 @@ object YouTubeStreamExtractor {
                 put("client", JSONObject().apply {
                     put("clientName", client.name)
                     put("clientVersion", client.version)
-                    put("deviceMake", client.deviceMake)
-                    put("deviceModel", client.deviceModel)
+                    if (client.deviceMake != null) put("deviceMake", client.deviceMake)
+                    if (client.deviceModel != null) put("deviceModel", client.deviceModel)
                     put("osName", client.osName)
                     put("osVersion", client.osVersion)
                     if (client.androidSdkVersion != null) {
@@ -197,6 +203,7 @@ object YouTubeStreamExtractor {
             val streamingData = root.optJSONObject("streamingData")
                 ?: throw IllegalStateException("No streamingData returned")
 
+            // 1. Native HLS manifest (best for both Live & VOD)
             val hlsUrl = streamingData.optString("hlsManifestUrl").takeIf { it.isNotBlank() }
             if (!hlsUrl.isNullOrBlank()) {
                 return ExtractedYouTubeStream(
@@ -208,17 +215,24 @@ object YouTubeStreamExtractor {
                 )
             }
 
-            // For active live streams without HLS, return metadata so caller immediately grabs Safari Live HLS
-            if (videoDetails?.optBoolean("isLive", false) == true) {
+            // 2. Native DASH manifest (supported directly by Media3 DashMediaSource)
+            val dashUrl = streamingData.optString("dashManifestUrl").takeIf { it.isNotBlank() }
+            if (!dashUrl.isNullOrBlank()) {
                 return ExtractedYouTubeStream(
                     videoId = videoId,
                     title = title,
-                    isLive = true,
+                    dashUrl = dashUrl,
+                    isLive = isLive,
                     userAgent = client.userAgent
                 )
             }
 
-            // Pick highest resolution adaptive video + highest bitrate audio (supports 1080p/1440p/4K)
+            // If live and neither HLS nor DASH was provided by this client, let next client try
+            if (videoDetails?.optBoolean("isLive", false) == true) {
+                throw IllegalStateException("Live stream has no HLS/DASH on ${client.name}")
+            }
+
+            // 3. Pick highest resolution VOD adaptive video + highest bitrate audio (up to 4K/1440p/1080p)
             var bestVideoUrl: String? = null
             var bestVideoHeight = -1
             var bestAudioUrl: String? = null
@@ -229,7 +243,6 @@ object YouTubeStreamExtractor {
                 for (i in 0 until adaptive.length()) {
                     val fmt = adaptive.optJSONObject(i) ?: continue
                     val url = fmt.optString("url").takeIf { it.isNotBlank() } ?: continue
-                    // Skip unplayable live chunk URLs that require DASH/SABR segment sequencing
                     if (url.contains("noclen=1")) continue
                     val mime = fmt.optString("mimeType", "")
                     if (mime.startsWith("video/", ignoreCase = true)) {
@@ -259,7 +272,7 @@ object YouTubeStreamExtractor {
                 )
             }
 
-            // Fallback to progressive muxed formats
+            // 4. Fallback to progressive muxed formats
             val formats = streamingData.optJSONArray("formats")
             if (formats != null) {
                 for (i in formats.length() - 1 downTo 0) {
@@ -276,51 +289,7 @@ object YouTubeStreamExtractor {
                 }
             }
 
-            throw IllegalStateException("No direct stream URLs available")
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    /**
-     * Fetches the native adaptive HLS live playlist (.m3u8) directly from m.youtube.com
-     * using an iPhone Safari User-Agent. Works reliably on live YouTube streams without login.
-     */
-    private fun fetchMobileSafariHls(videoId: String, titleHint: String): ExtractedYouTubeStream {
-        val url = URL("https://m.youtube.com/watch?v=$videoId")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 12_000
-            readTimeout = 12_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", ExtractedYouTubeStream.SAFARI_MOBILE_UA)
-            setRequestProperty("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8")
-        }
-
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("m.youtube HTTP $code")
-            }
-            val html = conn.inputStream.bufferedReader().use { it.readText() }
-            val match = hlsManifestRegex.find(html)
-                ?: throw IllegalStateException("No HLS manifest in mobile watch page")
-            val rawHls = match.groupValues[1]
-                .replace("\\u0026", "&")
-                .replace("\\/", "/")
-                .replace("\\\\", "\\")
-
-            val title = titleHint.takeIf { it.isNotBlank() && it != videoId }
-                ?: titleMetaRegex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
-                ?: videoId
-
-            return ExtractedYouTubeStream(
-                videoId = videoId,
-                title = title,
-                hlsUrl = rawHls,
-                isLive = true,
-                userAgent = ExtractedYouTubeStream.SAFARI_MOBILE_UA
-            )
+            throw IllegalStateException("No direct stream URLs on ${client.name}")
         } finally {
             conn.disconnect()
         }

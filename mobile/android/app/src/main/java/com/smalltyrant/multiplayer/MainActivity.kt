@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.smalltyrant.multiplayer.state.MultiViewViewModel
+import com.smalltyrant.multiplayer.ui.ChatWebViewPool
 import com.smalltyrant.multiplayer.ui.MultiPlayerTheme
 import com.smalltyrant.multiplayer.ui.MultiViewScreen
 
@@ -22,5 +23,10 @@ class MainActivity : ComponentActivity() {
                 MultiViewScreen(viewModel = vm)
             }
         }
+    }
+
+    override fun onDestroy() {
+        ChatWebViewPool.clearAll()
+        super.onDestroy()
     }
 }

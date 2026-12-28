@@ -10,7 +10,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -34,9 +36,20 @@ class MultiAudioPlayerPool(private val appContext: Context) {
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build()
 
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 10_000,
+                    /* maxBufferMs = */ 30_000,
+                    /* bufferForPlaybackMs = */ 1_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ 2_000
+                )
+                .build()
+
             ExoPlayer.Builder(appContext)
+                .setLoadControl(loadControl)
                 // Critical: disable per-player exclusive AudioFocus so multiple broadcasts mix simultaneously!
                 .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ false)
+                .setHandleAudioBecomingNoisy(false)
                 .build()
                 .apply {
                     playWhenReady = true
@@ -56,11 +69,18 @@ class MultiAudioPlayerPool(private val appContext: Context) {
         val dsFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(stream.userAgent)
             .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
 
         val mediaSource = when {
             !stream.hlsUrl.isNullOrBlank() -> {
                 HlsMediaSource.Factory(dsFactory)
+                    .setAllowChunklessPreparation(true)
                     .createMediaSource(MediaItem.fromUri(Uri.parse(stream.hlsUrl)))
+            }
+            !stream.dashUrl.isNullOrBlank() -> {
+                DashMediaSource.Factory(dsFactory)
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(stream.dashUrl)))
             }
             !stream.videoUrl.isNullOrBlank() && !stream.audioUrl.isNullOrBlank() -> {
                 val videoSrc = ProgressiveMediaSource.Factory(dsFactory)
