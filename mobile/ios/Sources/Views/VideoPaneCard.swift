@@ -346,9 +346,15 @@ final class PlayerContainerUIView: UIView {
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
-/// Official YouTube Embed fallback WKWebView (used only when native extraction fails)
+/// Official YouTube Embed fallback WKWebView (used only when native extraction fails).
+/// Uses loadHTMLString with an app-identity baseURL and strict-origin-when-cross-origin
+/// referrerpolicy to prevent YouTube Error 153 ("Video player configuration error").
 struct YouTubeEmbedWebView: UIViewRepresentable {
     let videoId: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -359,21 +365,46 @@ struct YouTubeEmbedWebView: UIViewRepresentable {
         webView.isOpaque = false
         webView.backgroundColor = .black
         webView.scrollView.isScrollEnabled = false
-        loadEmbed(webView: webView, videoId: videoId)
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+        loadEmbed(webView: webView, coordinator: context.coordinator, videoId: videoId)
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
-        let target = "https://www.youtube.com/embed/\(videoId)"
-        if uiView.url?.absoluteString.hasPrefix(target) != true {
-            loadEmbed(webView: uiView, videoId: videoId)
+        if context.coordinator.loadedVideoId != videoId {
+            loadEmbed(webView: uiView, coordinator: context.coordinator, videoId: videoId)
         }
     }
 
-    private func loadEmbed(webView: WKWebView, videoId: String) {
-        guard let url = URL(string: "https://www.youtube.com/embed/\(videoId)?playsinline=1&autoplay=1&rel=0&modestbranding=1") else { return }
-        var req = URLRequest(url: url)
-        req.setValue("https://www.youtube.com", forHTTPHeaderField: "Referer")
-        webView.load(req)
+    private func loadEmbed(webView: WKWebView, coordinator: Coordinator, videoId: String) {
+        coordinator.loadedVideoId = videoId
+        let appOrigin = "https://com.smalltyrant.multiplayer"
+        let embedSrc = "https://www.youtube-nocookie.com/embed/\(videoId)?playsinline=1&autoplay=1&rel=0&modestbranding=1&enablejsapi=1&origin=\(appOrigin)"
+        let html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+          <meta name="referrer" content="strict-origin-when-cross-origin">
+          <style>
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+            iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+          </style>
+        </head>
+        <body>
+          <iframe
+            src="\(embedSrc)"
+            referrerpolicy="strict-origin-when-cross-origin"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+            allowfullscreen>
+          </iframe>
+        </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: appOrigin))
+    }
+
+    final class Coordinator {
+        var loadedVideoId: String = ""
     }
 }

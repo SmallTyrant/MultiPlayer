@@ -23,6 +23,28 @@ class MultiViewViewModel(application: Application) : AndroidViewModel(applicatio
     private val prefs = application.getSharedPreferences("multiplayer_mobile_prefs", Context.MODE_PRIVATE)
     val playerPool = MultiAudioPlayerPool(application.applicationContext)
 
+    init {
+        playerPool.onSlotPlaybackError = { slotIndex, errCode ->
+            // If native ExoPlayer fails at runtime (e.g. expired/403 stream), auto-fallback to Error-153-safe official embed
+            viewModelScope.launch {
+                playerPool.stopSlot(slotIndex)
+                _uiState.update { state ->
+                    val cur = state.slots.getOrNull(slotIndex) ?: return@update state
+                    if (cur.mode != PanePlaybackMode.NATIVE_EXOPLAYER || !cur.hasStream) return@update state
+                    val updated = state.slots.toMutableList()
+                    updated[slotIndex] = cur.copy(
+                        mode = PanePlaybackMode.WEBVIEW_FALLBACK,
+                        errorMessage = "ExoPlayer $errCode"
+                    )
+                    state.copy(
+                        slots = updated,
+                        toastMessage = "셀 #${slotIndex + 1}: 공식 Web 임베드로 자동 전환됨"
+                    )
+                }
+            }
+        }
+    }
+
     private val loadJobs = mutableMapOf<Int, Job>()
 
     private val _uiState = MutableStateFlow(

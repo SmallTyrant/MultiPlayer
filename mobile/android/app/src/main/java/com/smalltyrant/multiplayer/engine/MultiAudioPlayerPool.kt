@@ -6,6 +6,8 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -22,6 +24,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 @OptIn(UnstableApi::class)
 class MultiAudioPlayerPool(private val appContext: Context) {
 
+    var onSlotPlaybackError: ((slotIndex: Int, message: String) -> Unit)? = null
     private val players = mutableMapOf<Int, ExoPlayer>()
 
     fun getOrCreatePlayer(slotIndex: Int): ExoPlayer {
@@ -37,6 +40,11 @@ class MultiAudioPlayerPool(private val appContext: Context) {
                 .build()
                 .apply {
                     playWhenReady = true
+                    addListener(object : Player.Listener {
+                        override fun onPlayerError(error: PlaybackException) {
+                            onSlotPlaybackError?.invoke(slotIndex, error.errorCodeName)
+                        }
+                    })
                 }
         }
     }

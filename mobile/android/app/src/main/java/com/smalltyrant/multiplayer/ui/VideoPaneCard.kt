@@ -136,8 +136,8 @@ fun VideoPaneCard(
                 }
 
                 PanePlaybackMode.WEBVIEW_FALLBACK -> {
-                    slot.officialEmbedUrl?.let { embedUrl ->
-                        EmbeddedYouTubeFallbackWebView(url = embedUrl, modifier = Modifier.fillMaxSize())
+                    slot.videoId?.let { vid ->
+                        EmbeddedYouTubeFallbackWebView(videoId = vid, modifier = Modifier.fillMaxSize())
                     }
                 }
 
@@ -340,23 +340,55 @@ private fun EmptyStreamSlotContent(
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun EmbeddedYouTubeFallbackWebView(url: String, modifier: Modifier = Modifier) {
+private fun EmbeddedYouTubeFallbackWebView(videoId: String, modifier: Modifier = Modifier) {
+    val appOrigin = "https://com.smalltyrant.multiplayer"
+    val embedHtml = remember(videoId) {
+        """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+          <meta name="referrer" content="strict-origin-when-cross-origin">
+          <style>
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+            iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }
+          </style>
+        </head>
+        <body>
+          <iframe
+            src="https://www.youtube-nocookie.com/embed/$videoId?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=$appOrigin"
+            referrerpolicy="strict-origin-when-cross-origin"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+            allowfullscreen>
+          </iframe>
+        </body>
+        </html>
+        """.trimIndent()
+    }
+
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
+                setBackgroundColor(android.graphics.Color.BLACK)
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
+                settings.javaScriptCanOpenWindowsAutomatically = true
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.userAgentString = settings.userAgentString.replace("; wv", "")
                 webChromeClient = WebChromeClient()
                 webViewClient = WebViewClient()
-                loadUrl(url)
+                tag = videoId
+                loadDataWithBaseURL(appOrigin, embedHtml, "text/html", "UTF-8", null)
             }
         },
         update = { wv ->
-            if (wv.url != url) wv.loadUrl(url)
+            if (wv.tag != videoId) {
+                wv.tag = videoId
+                wv.loadDataWithBaseURL(appOrigin, embedHtml, "text/html", "UTF-8", null)
+            }
         },
         modifier = modifier
     )
