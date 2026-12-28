@@ -65,6 +65,7 @@
                 PlaceholderText="holodex.net 계정 설정에서 발급 (미입력 시 웹 모드 사용)" />
 
             <ToggleSwitch x:Name="HolodexStartupToggle" Header="프로그램 시작 시 Holodex 화면 표시" />
+            <ToggleSwitch x:Name="CheckUpdatesToggle" Header="시작 시 GitHub 신버전 자동 확인" />
 
             <ComboBox x:Name="QualityOverrideCombo" Header="YouTube 해상도 상한" HorizontalAlignment="Stretch">
                 <ComboBoxItem Tag="Original" Content="최고 화질 우선 (기본 · 분할 시에도 원본/1080p/1440p/4K)" />

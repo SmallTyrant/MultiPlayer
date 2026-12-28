@@ -195,6 +195,39 @@ public sealed class LayoutGridModelTests
         Assert.True(items[0].IsLive);
         Assert.Contains("12,345", items[0].StatusBadgeText);
     }
+
+    [Fact]
+    public void GitHubUpdateService_ParsesReleaseAndComparesSemVer()
+    {
+        const string releaseJson = """
+        {
+          "tag_name": "v1.2.0",
+          "name": "MultiPlayer v1.2.0",
+          "body": "- New features\n- Bug fixes",
+          "html_url": "https://github.com/SmallTyrant/MultiPlayer/releases/tag/v1.2.0",
+          "draft": false,
+          "prerelease": false,
+          "published_at": "2026-12-29T00:00:00Z",
+          "assets": [
+            {
+              "name": "MultiPlayer-v1.2.0-win-x64-portable.zip",
+              "browser_download_url": "https://github.com/SmallTyrant/MultiPlayer/releases/download/v1.2.0/MultiPlayer-v1.2.0-win-x64-portable.zip"
+            }
+          ]
+        }
+        """;
+
+        var rel = GitHubUpdateService.ParseLatestReleaseJson(releaseJson);
+        Assert.NotNull(rel);
+        Assert.Equal("v1.2.0", rel!.TagName);
+        Assert.Equal(new Version(1, 2, 0), rel.ParsedVersion);
+        Assert.EndsWith(".zip", rel.PortableZipDownloadUrl);
+
+        var current = GitHubUpdateService.ParseVersion("1.0.1+abc1234");
+        Assert.NotNull(current);
+        Assert.True(rel.ParsedVersion > current);
+        Assert.False(GitHubUpdateService.ParseVersion("v1.2.0")! > rel.ParsedVersion);
+    }
 }
 
 public sealed class AudioMixerPolicyTests

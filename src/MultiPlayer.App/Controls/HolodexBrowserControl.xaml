@@ -90,6 +90,15 @@
                     Click="QuickLocalButton_Click" />
 
                 <Button
+                    x:Name="HiddenManageButton"
+                    Content="숨김 관리"
+                    FontSize="12"
+                    Padding="10,4"
+                    CornerRadius="6"
+                    ToolTipService.ToolTip="로컬로 숨긴 방송인 및 방송 목록 관리/복원"
+                    Click="HiddenManageButton_Click" />
+
+                <Button
                     x:Name="ApiKeyButton"
                     Content="API 키 설정"
                     FontSize="12"
@@ -178,7 +187,9 @@
                                 CornerRadius="10"
                                 Background="#FF151923"
                                 BorderThickness="1"
-                                BorderBrush="#22FFFFFF">
+                                BorderBrush="#22FFFFFF"
+                                RightTapped="ApiVideoCard_RightTapped"
+                                Tag="{x:Bind}">
                                 <Grid>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="140" />

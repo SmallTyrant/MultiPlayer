@@ -27,7 +27,15 @@ public sealed class AppSettings
     public string HolodexApiKey { get; set; } = string.Empty;
     public string HolodexPreferredOrg { get; set; } = "Hololive";
     public bool HolodexShowOnStartup { get; set; } = true;
+    public List<HiddenHolodexChannel> HiddenHolodexChannels { get; set; } = [];
+    public List<HiddenHolodexVideo> HiddenHolodexVideos { get; set; } = [];
+    public bool CheckUpdatesOnStartup { get; set; } = true;
+    public string SkippedUpdateTag { get; set; } = string.Empty;
 }
+
+public sealed record HiddenHolodexChannel(string ChannelId, string ChannelName, DateTimeOffset HiddenAtUtc);
+
+public sealed record HiddenHolodexVideo(string VideoId, string Title, DateTimeOffset HiddenAtUtc);
 
 public sealed record ResumeHistoryEntry(
     string Key,

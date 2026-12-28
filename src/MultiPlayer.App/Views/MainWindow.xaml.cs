@@ -1,3 +1,4 @@
+using System.Reflection;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -42,7 +43,9 @@ public sealed partial class MainWindow : Window
     private readonly ResumeHistoryStore _resumeStore;
     private readonly AudioMixerPolicy _audioPolicy = new();
     private readonly YtDlpService _ytDlpService;
+    private readonly GitHubUpdateService _updateService = new("SmallTyrant", "MultiPlayer");
     private readonly MediaPaneFactory _paneFactory;
+    private readonly CancellationTokenSource _windowLifetimeCts = new();
 
     private readonly DispatcherTimer _oscHideTimer;
     private readonly DispatcherTimer _statsTimer;
@@ -136,6 +139,10 @@ public sealed partial class MainWindow : Window
             _settings.HolodexApiKey = key;
             await _settingsStore.SaveSettingsAsync(_settings);
         };
+        StartupHolodexView.HiddenFiltersChanged += async (_, args) =>
+        {
+            await SaveAndSyncHiddenHolodexFiltersAsync(args, sourceWindow: null);
+        };
         StartupHolodexView.OpenSplitPickerRequested += (_, anchor) =>
         {
             var picker = new GridPickerControl();
@@ -163,7 +170,7 @@ public sealed partial class MainWindow : Window
         _startupHolodexActive = true;
         StartupHolodexView.Visibility = Visibility.Visible;
         OscBar.Visibility = Visibility.Collapsed;
-        BackToHolodexButton.Visibility = Visibility.Collapsed;
+        UpdateBackToHolodexButtonVisibility();
     }
 
     private void HideStartupHolodex()
@@ -179,12 +186,12 @@ public sealed partial class MainWindow : Window
 
     private void UpdateBackToHolodexButtonVisibility()
     {
-        BackToHolodexButton.Visibility =
-            !_startupHolodexActive &&
-            _layout is not null &&
-            _layout.Mode == ViewMode.Single
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+        // Keep [파일] + [Holodex] consistently accessible in the top-left bar;
+        // subtly highlight Holodex when currently viewing the Holodex screen.
+        BackToHolodexButton.Visibility = Visibility.Visible;
+        BackToHolodexButton.Background = _startupHolodexActive
+            ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(140, 40, 128, 210))
+            : new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(34, 255, 255, 255));
     }
 
     private async Task ReturnToStartupHolodexAsync()
@@ -223,14 +230,32 @@ public sealed partial class MainWindow : Window
                 _settings.HolodexApiKey,
                 _settings.HolodexPreferredOrg,
                 "Holodex — 방송 선택",
-                showQuickMediaButtons: true);
+                showQuickMediaButtons: true,
+                hiddenChannels: _settings.HiddenHolodexChannels,
+                hiddenVideos: _settings.HiddenHolodexVideos);
         }
 
         ShowToast("Holodex 화면으로 돌아왔습니다");
     }
 
-    private async void BackToHolodexButton_Click(object sender, RoutedEventArgs e) =>
+    private async void TopOpenFileButton_Click(object sender, RoutedEventArgs e) =>
+        await PickAndOpenLocalFileAsync(_layout.FocusedCellIndex);
+
+    private async void BackToHolodexButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_layout.Mode == ViewMode.MultiView)
+        {
+            OpenHolodexPickerWindowForCell(_layout.FocusedCellIndex);
+            return;
+        }
+
+        if (_startupHolodexActive)
+        {
+            return;
+        }
+
         await ReturnToStartupHolodexAsync();
+    }
 
     private IMediaPane FocusedPane => _layout.FocusedCell.Pane;
 
@@ -265,8 +290,163 @@ public sealed partial class MainWindow : Window
                 _settings.HolodexApiKey,
                 _settings.HolodexPreferredOrg,
                 "Holodex — 방송 선택",
-                showQuickMediaButtons: true);
+                showQuickMediaButtons: true,
+                hiddenChannels: _settings.HiddenHolodexChannels,
+                hiddenVideos: _settings.HiddenHolodexVideos);
         }
+
+        if (_settings.CheckUpdatesOnStartup)
+        {
+            _ = CheckForGitHubUpdateAsync(manualTrigger: false);
+        }
+    }
+
+    private static string GetCurrentAppVersionString()
+    {
+        var asm = typeof(MainWindow).Assembly;
+        var infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVer))
+            return infoVer;
+        return asm.GetName().Version?.ToString(3) ?? "1.0.0";
+    }
+
+    private async Task CheckForGitHubUpdateAsync(bool manualTrigger)
+    {
+        try
+        {
+            if (!manualTrigger)
+            {
+                await Task.Delay(1200, _windowLifetimeCts.Token);
+            }
+
+            string currentVer = GetCurrentAppVersionString();
+            string? skipped = manualTrigger ? null : _settings.SkippedUpdateTag;
+            var result = await _updateService.CheckForUpdateAsync(currentVer, skipped, _windowLifetimeCts.Token);
+
+            if (_windowLifetimeCts.IsCancellationRequested)
+                return;
+
+            if (!result.UpdateAvailable || result.LatestRelease is null)
+            {
+                if (manualTrigger)
+                {
+                    if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
+                        ShowToast($"업데이트 확인 실패: {result.ErrorMessage}");
+                    else
+                        ShowToast($"최신 버전(v{result.CurrentVersion})을 사용 중입니다.");
+                }
+                return;
+            }
+
+            var rel = result.LatestRelease;
+            DispatcherQueue.TryEnqueue(async () => await ShowUpdateAvailableDialogAsync(result.CurrentVersion, rel));
+        }
+        catch (OperationCanceledException)
+        {
+            // Window closed while checking.
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("UpdateCheck", $"GitHub update check failed: {ex.Message}");
+            if (manualTrigger)
+                ShowToast($"업데이트 확인 오류: {ex.Message}");
+        }
+    }
+
+    private async Task ShowUpdateAvailableDialogAsync(Version currentVersion, GitHubReleaseInfo release)
+    {
+        if (RootGrid.XamlRoot is null) return;
+
+        var contentStack = new StackPanel { Spacing = 10, MinWidth = 430 };
+        contentStack.Children.Add(new TextBlock
+        {
+            Text = $"현재 버전: v{currentVersion}  →  최신 버전: {release.TagName}",
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 210, 255))
+        });
+
+        if (!string.IsNullOrWhiteSpace(release.ReleaseNotes))
+        {
+            contentStack.Children.Add(new ScrollViewer
+            {
+                MaxHeight = 260,
+                Content = new TextBlock
+                {
+                    Text = release.ReleaseNotes.Trim(),
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 12.5,
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(230, 235, 240, 248))
+                }
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(release.PortableZipDownloadUrl))
+        {
+            var directBtn = new HyperlinkButton
+            {
+                Content = "포터블 ZIP 바로 다운로드",
+                Padding = new Thickness(0, 4, 0, 0)
+            };
+            directBtn.Click += async (_, _) =>
+            {
+                if (Uri.TryCreate(release.PortableZipDownloadUrl, UriKind.Absolute, out var dlUri))
+                    await Launcher.LaunchUriAsync(dlUri);
+            };
+            contentStack.Children.Add(directBtn);
+        }
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = RootGrid.XamlRoot,
+            Title = $"신버전 출시 안내 ({release.TagName})",
+            Content = contentStack,
+            PrimaryButtonText = "GitHub에서 다운로드",
+            SecondaryButtonText = "이 버전 건너뛰기",
+            CloseButtonText = "나중에",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var res = await dialog.ShowAsync();
+        if (res == ContentDialogResult.Primary)
+        {
+            string targetUrl = !string.IsNullOrWhiteSpace(release.HtmlUrl)
+                ? release.HtmlUrl
+                : release.PortableZipDownloadUrl ?? "https://github.com/SmallTyrant/MultiPlayer/releases";
+
+            if (Uri.TryCreate(targetUrl, UriKind.Absolute, out var uri))
+            {
+                await Launcher.LaunchUriAsync(uri);
+            }
+        }
+        else if (res == ContentDialogResult.Secondary)
+        {
+            _settings.SkippedUpdateTag = release.TagName;
+            await _settingsStore.SaveSettingsAsync(_settings);
+        }
+    }
+
+    private async Task SaveAndSyncHiddenHolodexFiltersAsync(
+        HolodexHiddenChangedEventArgs args,
+        HolodexPickerWindow? sourceWindow)
+    {
+        _settings.HiddenHolodexChannels = args.HiddenChannels.ToList();
+        _settings.HiddenHolodexVideos = args.HiddenVideos.ToList();
+        await _settingsStore.SaveSettingsAsync(_settings);
+
+        if (sourceWindow is not null)
+        {
+            StartupHolodexView.UpdateHiddenFilters(_settings.HiddenHolodexChannels, _settings.HiddenHolodexVideos);
+        }
+
+        foreach (var win in _openHolodexWindows)
+        {
+            if (!ReferenceEquals(win, sourceWindow))
+            {
+                win.SyncHiddenFilters(_settings.HiddenHolodexChannels, _settings.HiddenHolodexVideos);
+            }
+        }
+
+        ShowToast($"Holodex 로컬 숨김 목록 저장됨 (방송인 {_settings.HiddenHolodexChannels.Count}, 방송 {_settings.HiddenHolodexVideos.Count})");
     }
 
     public async Task OpenInitialFileAsync(string path)
@@ -312,7 +492,12 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var pickerWin = new HolodexPickerWindow(targetCellIndex, _settings.HolodexApiKey, _settings.HolodexPreferredOrg);
+        var pickerWin = new HolodexPickerWindow(
+            targetCellIndex,
+            _settings.HolodexApiKey,
+            _settings.HolodexPreferredOrg,
+            _settings.HiddenHolodexChannels,
+            _settings.HiddenHolodexVideos);
         pickerWin.StreamPicked += (_, picked) =>
         {
             DispatcherQueue.TryEnqueue(async () =>
@@ -333,6 +518,10 @@ public sealed partial class MainWindow : Window
             _settings.HolodexApiKey = key;
             StartupHolodexView.UpdateApiKey(key);
             await _settingsStore.SaveSettingsAsync(_settings);
+        };
+        pickerWin.HiddenFiltersUpdated += async (_, args) =>
+        {
+            await SaveAndSyncHiddenHolodexFiltersAsync(args, pickerWin);
         };
         pickerWin.Closed += (_, _) => _openHolodexWindows.Remove(pickerWin);
 
@@ -1615,6 +1804,10 @@ public sealed partial class MainWindow : Window
         };
         flyout.Items.Add(googleLoginItem);
 
+        var checkUpdateItem = new MenuFlyoutItem { Text = "업데이트 확인 (GitHub)" };
+        checkUpdateItem.Click += async (_, _) => await CheckForGitHubUpdateAsync(manualTrigger: true);
+        flyout.Items.Add(checkUpdateItem);
+
         var settingsItem = new MenuFlyoutItem { Text = _localization.Get("MenuSettings") };
         settingsItem.Click += async (_, _) => await OpenSettingsDialogAsync();
         flyout.Items.Add(settingsItem);
@@ -2150,6 +2343,9 @@ public sealed partial class MainWindow : Window
         _statsTimer.Stop();
         _toastTimer.Stop();
         _resumeSaveTimer.Stop();
+        try { _windowLifetimeCts.Cancel(); } catch { }
+        _windowLifetimeCts.Dispose();
+        _updateService.Dispose();
 
         if (_cursorHidden)
         {

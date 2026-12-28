@@ -12,6 +12,10 @@ namespace MultiPlayer.App.Controls;
 
 public sealed record HolodexVideoSelectedEventArgs(string VideoId, string YouTubeUrl, string? Title);
 
+public sealed record HolodexHiddenChangedEventArgs(
+    IReadOnlyList<HiddenHolodexChannel> HiddenChannels,
+    IReadOnlyList<HiddenHolodexVideo> HiddenVideos);
+
 public sealed partial class HolodexBrowserControl : UserControl, IDisposable
 {
     private const string HolodexHomeUrl = "https://holodex.net/";
@@ -28,6 +32,10 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
     private string? _lastInterceptedVideoId;
     private DateTimeOffset _lastInterceptTime;
 
+    private List<HiddenHolodexChannel> _hiddenChannels = [];
+    private List<HiddenHolodexVideo> _hiddenVideos = [];
+    private List<HolodexVideoItem> _lastApiVideos = [];
+
     public HolodexBrowserControl()
     {
         InitializeComponent();
@@ -36,6 +44,7 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
 
     public event EventHandler<HolodexVideoSelectedEventArgs>? VideoSelected;
     public event EventHandler<string>? ApiKeyChanged;
+    public event EventHandler<HolodexHiddenChangedEventArgs>? HiddenFiltersChanged;
     public event EventHandler<FrameworkElement>? OpenSplitPickerRequested;
     public event EventHandler? OpenYouTubeUrlRequested;
     public event EventHandler? OpenLocalFileRequested;
@@ -44,13 +53,22 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
         string? apiKey,
         string? preferredOrg,
         string headerTitle,
-        bool showQuickMediaButtons = false)
+        bool showQuickMediaButtons = false,
+        IEnumerable<HiddenHolodexChannel>? hiddenChannels = null,
+        IEnumerable<HiddenHolodexVideo>? hiddenVideos = null)
     {
         _apiKey = apiKey?.Trim() ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(preferredOrg))
         {
             _selectedOrg = preferredOrg;
             SelectOrgInCombo(_selectedOrg);
+        }
+
+        if (hiddenChannels is not null || hiddenVideos is not null)
+        {
+            _hiddenChannels = hiddenChannels?.ToList() ?? [];
+            _hiddenVideos = hiddenVideos?.ToList() ?? [];
+            UpdateHiddenButtonLabel();
         }
 
         HeaderTitleText.Text = headerTitle;
@@ -68,6 +86,27 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
         _apiKey = apiKey?.Trim() ?? string.Empty;
     }
 
+    public void UpdateHiddenFilters(
+        IEnumerable<HiddenHolodexChannel> hiddenChannels,
+        IEnumerable<HiddenHolodexVideo> hiddenVideos)
+    {
+        _hiddenChannels = hiddenChannels.ToList();
+        _hiddenVideos = hiddenVideos.ToList();
+        UpdateHiddenButtonLabel();
+        RefreshFilteredApiGrid();
+        _ = PushHiddenFiltersToWebViewAsync();
+    }
+
+    private void UpdateHiddenButtonLabel()
+    {
+        int total = _hiddenChannels.Count + _hiddenVideos.Count;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            HiddenManageButton.Content = total > 0 ? $"숨김 관리 ({total})" : "숨김 관리";
+        });
+    }
+
     private async Task SwitchModeAsync(bool useWebMode)
     {
         _useWebMode = useWebMode;
@@ -81,6 +120,7 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
         if (useWebMode)
         {
             await EnsureWebViewLoadedAsync();
+            await PushHiddenFiltersToWebViewAsync();
         }
         else
         {
@@ -114,13 +154,225 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
 
-            // Inject capture-phase click interceptor on every page so clicking any Holodex stream plays in libmpv immediately.
+            // Inject click interceptor + local hide filter + Holodex "..." menu enhancer on every page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync("""
                 (() => {
                     if (window.__mpHolodexHooked) return;
                     window.__mpHolodexHooked = true;
+
+                    window.__mpHiddenVideos = new Set();
+                    window.__mpHiddenChannels = new Set();
+                    window.__mpLastMenuCard = null;
+                    window.__mpLastMenuAt = 0;
+
+                    const extractCardMeta = (startEl) => {
+                        let node = startEl;
+                        for (let i = 0; i < 10 && node; i++) {
+                            if (node.querySelector) {
+                                const watchA = node.querySelector('a[href*="/watch/"]');
+                                if (watchA) {
+                                    const href = watchA.getAttribute('href') || '';
+                                    const vm = href.match(/\/watch\/([A-Za-z0-9_-]{11})/);
+                                    if (vm) {
+                                        const chA = node.querySelector('a[href*="/channel/"]');
+                                        let channelId = '';
+                                        let channelName = '';
+                                        if (chA) {
+                                            const chHref = chA.getAttribute('href') || '';
+                                            const cm = chHref.match(/\/channel\/([^/?#]+)/);
+                                            if (cm) channelId = cm[1];
+                                            channelName = (chA.innerText || chA.getAttribute('title') || '').trim();
+                                        }
+                                        const titleEl = node.querySelector('.video-card-title, [class*="video-card-title"]') || watchA;
+                                        const title = (titleEl.getAttribute && titleEl.getAttribute('title')) || (titleEl.innerText || '').trim().split('\n')[0] || '';
+                                        return { cardEl: node, videoId: vm[1], title, channelId, channelName };
+                                    }
+                                }
+                            }
+                            node = node.parentElement;
+                        }
+                        return null;
+                    };
+
+                    const findGridWrapper = (cardEl) => {
+                        let cur = cardEl;
+                        for (let i = 0; i < 4 && cur && cur.parentElement; i++) {
+                            const cls = cur.className || '';
+                            if (typeof cls === 'string' && (/\bcol\b|\bcol-|\bvideo-card\b/.test(cls))) {
+                                if (cur.querySelectorAll('a[href*="/watch/"]').length <= 2) {
+                                    // Prefer outer .col wrapper when it only contains this card so hidden cards leave no blank gap.
+                                    if (/\bcol\b|\bcol-/.test(cls)) return cur;
+                                }
+                            }
+                            cur = cur.parentElement;
+                        }
+                        return cardEl;
+                    };
+
+                    const applyHiddenFilters = () => {
+                        const links = document.querySelectorAll('a[href*="/watch/"]');
+                        const visited = new Set();
+                        links.forEach((a) => {
+                            const meta = extractCardMeta(a);
+                            if (!meta || visited.has(meta.cardEl)) return;
+                            visited.add(meta.cardEl);
+                            const hide = window.__mpHiddenVideos.has(meta.videoId) ||
+                                         (meta.channelId && window.__mpHiddenChannels.has(meta.channelId));
+                            const wrapper = findGridWrapper(meta.cardEl);
+                            if (hide) {
+                                wrapper.setAttribute('data-mp-hidden', '1');
+                                wrapper.style.setProperty('display', 'none', 'important');
+                            } else if (wrapper.getAttribute('data-mp-hidden') === '1') {
+                                wrapper.removeAttribute('data-mp-hidden');
+                                wrapper.style.removeProperty('display');
+                            }
+                        });
+                    };
+
+                    window.__mpSetHiddenFilters = (videoIds, channelIds) => {
+                        window.__mpHiddenVideos = new Set(videoIds || []);
+                        window.__mpHiddenChannels = new Set(channelIds || []);
+                        applyHiddenFilters();
+                    };
+
+                    const postToHost = (payload) => {
+                        try { window.chrome.webview.postMessage(JSON.stringify(payload)); } catch {}
+                    };
+
+                    const closeVuetifyMenus = () => {
+                        document.querySelectorAll('.v-menu__content.menuable__content__active, .v-overlay--active').forEach((m) => {
+                            if (m.querySelector('[data-mp-local-hide="1"]')) {
+                                m.style.display = 'none';
+                            }
+                        });
+                        const fallback = document.getElementById('mp-local-hide-popup');
+                        if (fallback) fallback.remove();
+                        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                    };
+
+                    const createHideMenuItems = (card, onDone) => {
+                        const frag = document.createDocumentFragment();
+
+                        const makeItem = (label, color, onClick) => {
+                            const item = document.createElement('div');
+                            item.setAttribute('data-mp-local-hide', '1');
+                            item.setAttribute('role', 'menuitem');
+                            item.style.cssText = `padding:9px 16px;font-size:13px;font-weight:600;color:${color};cursor:pointer;display:flex;align-items:center;gap:8px;user-select:none;white-space:nowrap;`;
+                            item.textContent = label;
+                            item.addEventListener('mouseenter', () => { item.style.background = 'rgba(255,255,255,0.10)'; });
+                            item.addEventListener('mouseleave', () => { item.style.background = 'transparent'; });
+                            item.addEventListener('click', (ev) => {
+                                ev.preventDefault();
+                                ev.stopPropagation();
+                                ev.stopImmediatePropagation();
+                                onClick();
+                                if (onDone) onDone();
+                            }, true);
+                            return item;
+                        };
+
+                        frag.appendChild(makeItem('이 방송 숨기기 (로컬)', '#ffb86c', () => {
+                            window.__mpHiddenVideos.add(card.videoId);
+                            applyHiddenFilters();
+                            postToHost({ type: 'hideVideo', videoId: card.videoId, title: card.title });
+                        }));
+
+                        if (card.channelId) {
+                            const chLabel = card.channelName ? `방송인 숨기기: ${card.channelName} (로컬)` : '이 방송인 숨기기 (로컬)';
+                            frag.appendChild(makeItem(chLabel, '#ff7b72', () => {
+                                window.__mpHiddenChannels.add(card.channelId);
+                                applyHiddenFilters();
+                                postToHost({ type: 'hideChannel', channelId: card.channelId, channelName: card.channelName || card.channelId });
+                            }));
+                        }
+
+                        return frag;
+                    };
+
+                    const showFallbackLocalPopup = (card, clientX, clientY) => {
+                        const existing = document.getElementById('mp-local-hide-popup');
+                        if (existing) existing.remove();
+
+                        const popup = document.createElement('div');
+                        popup.id = 'mp-local-hide-popup';
+                        popup.setAttribute('data-mp-local-hide', '1');
+                        popup.style.cssText = 'position:fixed;z-index:999999;background:#1d212b;border:1px solid rgba(255,255,255,0.18);border-radius:8px;padding:4px 0;box-shadow:0 8px 28px rgba(0,0,0,0.65);min-width:200px;';
+                        popup.appendChild(createHideMenuItems(card, closeVuetifyMenus));
+                        document.body.appendChild(popup);
+
+                        const rect = popup.getBoundingClientRect();
+                        const left = Math.max(8, Math.min(clientX - rect.width + 12, window.innerWidth - rect.width - 8));
+                        const top = Math.max(8, Math.min(clientY + 6, window.innerHeight - rect.height - 8));
+                        popup.style.left = `${left}px`;
+                        popup.style.top = `${top}px`;
+                    };
+
+                    const injectLocalHideIntoOpenMenus = () => {
+                        const card = window.__mpLastMenuCard;
+                        if (!card || (Date.now() - window.__mpLastMenuAt) > 2500) return false;
+
+                        const lists = document.querySelectorAll('.v-menu__content.menuable__content__active .v-list, .v-overlay--active .v-list, [role="menu"] .v-list, [role="menu"]');
+                        let injectedAny = false;
+                        lists.forEach((list) => {
+                            if (list.id === 'mp-local-hide-popup') return;
+                            const style = window.getComputedStyle(list);
+                            if (style.display === 'none' || style.visibility === 'hidden') return;
+                            if (list.querySelector('[data-mp-local-hide="1"]')) {
+                                injectedAny = true;
+                                return;
+                            }
+
+                            const sep = document.createElement('hr');
+                            sep.setAttribute('data-mp-local-hide', '1');
+                            sep.style.cssText = 'border:0;border-top:1px solid rgba(255,255,255,0.16);margin:4px 0;';
+                            list.appendChild(sep);
+                            list.appendChild(createHideMenuItems(card, closeVuetifyMenus));
+                            injectedAny = true;
+                        });
+                        return injectedAny;
+                    };
+
+                    // Capture clicks:
+                    // 1) Allow any card button (including the vertical "..." button even when nested inside <a href="/watch/...">)
+                    //    to run natively, and append our local hide actions to the opened menu (with a fallback popup if needed).
+                    // 2) Intercept regular card link clicks so the broadcast plays directly in libmpv.
                     document.addEventListener('click', (e) => {
-                        const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+                        const target = e.target;
+                        if (!target || !target.closest) return;
+
+                        if (target.closest('[data-mp-local-hide="1"]')) return;
+
+                        const existingFallback = document.getElementById('mp-local-hide-popup');
+                        if (existingFallback) existingFallback.remove();
+
+                        // IMPORTANT: Holodex nests the vertical "..." button inside the card's <a> element!
+                        // Check button/icon-button FIRST before checking <a> so "..." is always clickable.
+                        const btn = target.closest('button, [role="button"], .v-btn, .video-card-menu, .video-card-action, [aria-haspopup]');
+                        if (btn) {
+                            const meta = extractCardMeta(btn);
+                            if (meta) {
+                                window.__mpLastMenuCard = meta;
+                                window.__mpLastMenuAt = Date.now();
+                                const clickX = e.clientX;
+                                const clickY = e.clientY;
+
+                                // Detect if this is the card's "..." menu button (not the thumbnail "+" overlay button)
+                                const inThumb = !!btn.closest('.video-thumbnail, .v-image, [class*="thumb"]');
+
+                                setTimeout(injectLocalHideIntoOpenMenus, 40);
+                                setTimeout(injectLocalHideIntoOpenMenus, 140);
+                                setTimeout(() => {
+                                    const injected = injectLocalHideIntoOpenMenus();
+                                    if (!injected && !inThumb && window.__mpLastMenuCard === meta) {
+                                        showFallbackLocalPopup(meta, clickX, clickY);
+                                    }
+                                }, 260);
+                                return;
+                            }
+                            return;
+                        }
+
+                        const a = target.closest('a[href]');
                         if (!a) return;
                         const href = a.getAttribute('href') || '';
                         const m = href.match(/(?:^\/watch\/|holodex\.net\/watch\/|youtube\.com\/watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{11})/);
@@ -128,10 +380,33 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
                         e.preventDefault();
                         e.stopPropagation();
                         e.stopImmediatePropagation();
-                        const titleEl = a.querySelector('.video-card-title, [title]') || a;
-                        const title = (titleEl.getAttribute && titleEl.getAttribute('title')) || (a.innerText || '').trim().split('\n')[0] || '';
-                        window.chrome.webview.postMessage(JSON.stringify({ type: 'selectVideo', videoId: m[1], title }));
+                        const meta = extractCardMeta(a);
+                        const title = (meta && meta.title) || (a.innerText || '').trim().split('\n')[0] || '';
+                        postToHost({ type: 'selectVideo', videoId: m[1], title });
                     }, true);
+
+                    let filterTimer = null;
+                    const scheduleApply = () => {
+                        if (filterTimer) return;
+                        filterTimer = setTimeout(() => {
+                            filterTimer = null;
+                            applyHiddenFilters();
+                            injectLocalHideIntoOpenMenus();
+                        }, 60);
+                    };
+
+                    const startObserver = () => {
+                        if (!document.body) return;
+                        const obs = new MutationObserver(scheduleApply);
+                        obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+                        applyHiddenFilters();
+                    };
+
+                    if (document.readyState === 'loading') {
+                        document.addEventListener('DOMContentLoaded', startObserver);
+                    } else {
+                        startObserver();
+                    }
                 })();
                 """);
 
@@ -141,7 +416,9 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
                 {
                     string json = args.TryGetWebMessageAsString();
                     using var doc = JsonDocument.Parse(json);
-                    if (doc.RootElement.TryGetProperty("type", out var t) && t.GetString() == "selectVideo")
+                    string? msgType = doc.RootElement.TryGetProperty("type", out var t) ? t.GetString() : null;
+
+                    if (msgType == "selectVideo")
                     {
                         string? videoId = doc.RootElement.TryGetProperty("videoId", out var idEl) ? idEl.GetString() : null;
                         string? title = doc.RootElement.TryGetProperty("title", out var ttEl) ? ttEl.GetString() : null;
@@ -150,11 +427,28 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
                             EmitVideoSelected(videoId, title);
                         }
                     }
+                    else if (msgType == "hideVideo")
+                    {
+                        string? videoId = doc.RootElement.TryGetProperty("videoId", out var idEl) ? idEl.GetString() : null;
+                        string? title = doc.RootElement.TryGetProperty("title", out var ttEl) ? ttEl.GetString() : null;
+                        if (!string.IsNullOrWhiteSpace(videoId))
+                        {
+                            AddHiddenVideo(videoId, string.IsNullOrWhiteSpace(title) ? videoId : title);
+                        }
+                    }
+                    else if (msgType == "hideChannel")
+                    {
+                        string? chId = doc.RootElement.TryGetProperty("channelId", out var cidEl) ? cidEl.GetString() : null;
+                        string? chName = doc.RootElement.TryGetProperty("channelName", out var cnEl) ? cnEl.GetString() : null;
+                        if (!string.IsNullOrWhiteSpace(chId))
+                        {
+                            AddHiddenChannel(chId, string.IsNullOrWhiteSpace(chName) ? chId : chName);
+                        }
+                    }
                 }
                 catch { }
             };
 
-            // Fallback interception if SPA history navigation or external link navigates to /watch/<id>.
             core.NavigationStarting += (_, args) =>
             {
                 if (HolodexUrlHelper.TryExtractVideoId(args.Uri, out var vid) && !string.IsNullOrWhiteSpace(vid))
@@ -187,7 +481,11 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
                 }
             };
 
-            core.NavigationCompleted += (_, _) => SetLoading(false);
+            core.NavigationCompleted += async (_, _) =>
+            {
+                SetLoading(false);
+                await PushHiddenFiltersToWebViewAsync();
+            };
 
             _webViewInitialized = true;
             core.Navigate(HolodexHomeUrl);
@@ -197,6 +495,50 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
             _webViewInitializing = false;
             SetLoading(false);
         }
+    }
+
+    private async Task PushHiddenFiltersToWebViewAsync()
+    {
+        if (_disposed || !_webViewInitialized || HolodexWebView.CoreWebView2 is null)
+            return;
+
+        string vidsJson = JsonSerializer.Serialize(_hiddenVideos.Select(v => v.VideoId).ToList());
+        string chsJson = JsonSerializer.Serialize(_hiddenChannels.Select(c => c.ChannelId).ToList());
+
+        try
+        {
+            await HolodexWebView.CoreWebView2.ExecuteScriptAsync(
+                $"window.__mpSetHiddenFilters && window.__mpSetHiddenFilters({vidsJson}, {chsJson});");
+        }
+        catch { }
+    }
+
+    private void AddHiddenVideo(string videoId, string title)
+    {
+        if (_hiddenVideos.Any(v => string.Equals(v.VideoId, videoId, StringComparison.Ordinal)))
+            return;
+
+        _hiddenVideos.Add(new HiddenHolodexVideo(videoId, title, DateTimeOffset.UtcNow));
+        NotifyHiddenChanged();
+    }
+
+    private void AddHiddenChannel(string channelId, string channelName)
+    {
+        if (_hiddenChannels.Any(c => string.Equals(c.ChannelId, channelId, StringComparison.Ordinal)))
+            return;
+
+        _hiddenChannels.Add(new HiddenHolodexChannel(channelId, channelName, DateTimeOffset.UtcNow));
+        NotifyHiddenChanged();
+    }
+
+    private void NotifyHiddenChanged()
+    {
+        UpdateHiddenButtonLabel();
+        RefreshFilteredApiGrid();
+        _ = PushHiddenFiltersToWebViewAsync();
+
+        DispatcherQueue.TryEnqueue(() =>
+            HiddenFiltersChanged?.Invoke(this, new HolodexHiddenChangedEventArgs(_hiddenChannels.ToList(), _hiddenVideos.ToList())));
     }
 
     private async Task LoadFromApiAsync(string? searchQuery = null)
@@ -220,6 +562,7 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
 
             if (result.Status != HolodexApiStatus.Ok)
             {
+                _lastApiVideos = [];
                 VideoGridView.ItemsSource = null;
                 ApiStatusMessage.Text = result.Status == HolodexApiStatus.MissingApiKey
                     ? "Holodex API v2(docs.holodex.net)는 X-APIKEY가 필요합니다.\nholodex.net 계정 설정에서 발급한 API 키를 입력하거나, 키 없이 '웹 모드'로 바로 이용할 수 있습니다."
@@ -228,12 +571,8 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
                 return;
             }
 
-            VideoGridView.ItemsSource = result.Videos;
-            if (result.Videos.Count == 0)
-            {
-                ApiStatusMessage.Text = "표시할 방송이 없습니다.";
-                ApiStatusOverlay.Visibility = Visibility.Visible;
-            }
+            _lastApiVideos = result.Videos.ToList();
+            RefreshFilteredApiGrid();
         }
         catch (OperationCanceledException)
         {
@@ -245,9 +584,180 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
         }
     }
 
+    private void RefreshFilteredApiGrid()
+    {
+        if (_useWebMode) return;
+
+        var hiddenVidSet = _hiddenVideos.Select(v => v.VideoId).ToHashSet(StringComparer.Ordinal);
+        var hiddenChSet = _hiddenChannels.Select(c => c.ChannelId).ToHashSet(StringComparer.Ordinal);
+
+        var filtered = _lastApiVideos
+            .Where(v => !hiddenVidSet.Contains(v.Id) &&
+                        (v.Channel is null || !hiddenChSet.Contains(v.Channel.Id)))
+            .ToList();
+
+        VideoGridView.ItemsSource = filtered;
+        if (filtered.Count == 0 && _lastApiVideos.Count > 0)
+        {
+            ApiStatusMessage.Text = "모든 방송이 로컬 숨김 필터로 가려져 있습니다. 상단 '숨김 관리'에서 복원할 수 있습니다.";
+            ApiStatusOverlay.Visibility = Visibility.Visible;
+        }
+        else if (filtered.Count > 0)
+        {
+            ApiStatusOverlay.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task ShowHiddenManagerDialogAsync()
+    {
+        var rootStack = new StackPanel { Spacing = 12, MinWidth = 430 };
+
+        void RebuildDialogContent()
+        {
+            rootStack.Children.Clear();
+
+            rootStack.Children.Add(new TextBlock
+            {
+                Text = "웹 모드에서 영상 카드의 '...' 메뉴를 누르면 '이 방송 숨기기 (로컬)' / '방송인 숨기기 (로컬)' 항목이 표시됩니다.",
+                FontSize = 11.5,
+                Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(170, 210, 220, 235)),
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            if (_hiddenChannels.Count == 0 && _hiddenVideos.Count == 0)
+            {
+                rootStack.Children.Add(new TextBlock
+                {
+                    Text = "숨겨진 방송인이나 방송이 없습니다.",
+                    Margin = new Thickness(0, 12, 0, 12),
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(190, 255, 255, 255))
+                });
+                return;
+            }
+
+            if (_hiddenChannels.Count > 0)
+            {
+                rootStack.Children.Add(new TextBlock
+                {
+                    Text = $"숨긴 방송인 ({_hiddenChannels.Count})",
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 100, 210, 255))
+                });
+
+                foreach (var ch in _hiddenChannels.ToList())
+                {
+                    var row = new Grid { ColumnSpacing = 8 };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var nameTxt = new TextBlock
+                    {
+                        Text = ch.ChannelName,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    };
+                    var restoreBtn = new Button { Content = "복원", Padding = new Thickness(10, 3, 10, 3), FontSize = 11.5 };
+                    string capturedId = ch.ChannelId;
+                    restoreBtn.Click += (_, _) =>
+                    {
+                        _hiddenChannels.RemoveAll(c => c.ChannelId == capturedId);
+                        NotifyHiddenChanged();
+                        RebuildDialogContent();
+                    };
+
+                    Grid.SetColumn(nameTxt, 0);
+                    Grid.SetColumn(restoreBtn, 1);
+                    row.Children.Add(nameTxt);
+                    row.Children.Add(restoreBtn);
+                    rootStack.Children.Add(row);
+                }
+            }
+
+            if (_hiddenVideos.Count > 0)
+            {
+                rootStack.Children.Add(new TextBlock
+                {
+                    Text = $"숨긴 방송 ({_hiddenVideos.Count})",
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Margin = new Thickness(0, 6, 0, 0),
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 184, 108))
+                });
+
+                foreach (var vid in _hiddenVideos.ToList())
+                {
+                    var row = new Grid { ColumnSpacing = 8 };
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                    var titleTxt = new TextBlock
+                    {
+                        Text = vid.Title,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis
+                    };
+                    var restoreBtn = new Button { Content = "복원", Padding = new Thickness(10, 3, 10, 3), FontSize = 11.5 };
+                    string capturedId = vid.VideoId;
+                    restoreBtn.Click += (_, _) =>
+                    {
+                        _hiddenVideos.RemoveAll(v => v.VideoId == capturedId);
+                        NotifyHiddenChanged();
+                        RebuildDialogContent();
+                    };
+
+                    Grid.SetColumn(titleTxt, 0);
+                    Grid.SetColumn(restoreBtn, 1);
+                    row.Children.Add(titleTxt);
+                    row.Children.Add(restoreBtn);
+                    rootStack.Children.Add(row);
+                }
+            }
+        }
+
+        RebuildDialogContent();
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Holodex 로컬 숨김 관리",
+            Content = new ScrollViewer { MaxHeight = 420, Content = rootStack },
+            PrimaryButtonText = "모두 복원",
+            CloseButtonText = "닫기",
+            IsPrimaryButtonEnabled = (_hiddenChannels.Count + _hiddenVideos.Count) > 0
+        };
+
+        var res = await dialog.ShowAsync();
+        if (res == ContentDialogResult.Primary)
+        {
+            _hiddenChannels.Clear();
+            _hiddenVideos.Clear();
+            NotifyHiddenChanged();
+        }
+    }
+
+    private void ApiVideoCard_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not HolodexVideoItem item)
+            return;
+
+        var flyout = new MenuFlyout();
+
+        var hideVid = new MenuFlyoutItem { Text = "이 방송 숨기기 (로컬)" };
+        hideVid.Click += (_, _) => AddHiddenVideo(item.Id, item.Title);
+        flyout.Items.Add(hideVid);
+
+        if (item.Channel is not null && !string.IsNullOrWhiteSpace(item.Channel.Id))
+        {
+            var hideCh = new MenuFlyoutItem { Text = $"방송인 숨기기: {item.Channel.DisplayName} (로컬)" };
+            hideCh.Click += (_, _) => AddHiddenChannel(item.Channel.Id, item.Channel.DisplayName);
+            flyout.Items.Add(hideCh);
+        }
+
+        flyout.ShowAt(fe, new FlyoutShowOptions { Position = e.GetPosition(fe) });
+        e.Handled = true;
+    }
+
     private void EmitVideoSelected(string videoId, string? title)
     {
-        // Debounce duplicate events (e.g., click hook + SourceChanged within 500ms)
         var now = DateTimeOffset.UtcNow;
         if (string.Equals(_lastInterceptedVideoId, videoId, StringComparison.Ordinal) &&
             (now - _lastInterceptTime).TotalMilliseconds < 600)
@@ -335,6 +845,9 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
 
     private async void WebModeButton_Click(object sender, RoutedEventArgs e) =>
         await SwitchModeAsync(useWebMode: true);
+
+    private async void HiddenManageButton_Click(object sender, RoutedEventArgs e) =>
+        await ShowHiddenManagerDialogAsync();
 
     private async void ApiKeyButton_Click(object sender, RoutedEventArgs e) =>
         await PromptApiKeyAsync();

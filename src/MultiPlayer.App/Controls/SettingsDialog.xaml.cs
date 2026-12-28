@@ -20,6 +20,7 @@ public sealed partial class SettingsDialog : ContentDialog
         EmbedDefaultToggle.IsOn = current.PreferOfficialEmbedDefault;
         HolodexApiKeyBox.Text = current.HolodexApiKey;
         HolodexStartupToggle.IsOn = current.HolodexShowOnStartup;
+        CheckUpdatesToggle.IsOn = current.CheckUpdatesOnStartup;
         SelectByTag(QualityOverrideCombo, current.ManualYouTubeQualityOverride.ToString());
         SelectByTag(LanguageCombo, current.Language);
     }
@@ -39,6 +40,7 @@ public sealed partial class SettingsDialog : ContentDialog
         target.PreferOfficialEmbedDefault = EmbedDefaultToggle.IsOn;
         target.HolodexApiKey = HolodexApiKeyBox.Text.Trim();
         target.HolodexShowOnStartup = HolodexStartupToggle.IsOn;
+        target.CheckUpdatesOnStartup = CheckUpdatesToggle.IsOn;
 
         if (Enum.TryParse<VideoQualityCap>(GetSelectedTag(QualityOverrideCombo), out var cap))
             target.ManualYouTubeQualityOverride = cap;
