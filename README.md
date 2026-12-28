@@ -37,6 +37,15 @@ Windows용 심플 고화질 동영상 플레이어 (**Single Mode + YouTube Mult
 - **동시 음성 출력 보정:** `lavfi` **Soft Limiter**(`alimiter`) + 완만한 멀티뷰 자동 게인 보정 + 셀별 볼륨(0~200%)/Mute/Solo + 2분할 좌/우 스테레오 패닝 지원.
 - **멀티뷰 프리셋:** 현재 그리드 비율, 셀별 URL/로컬 경로, 볼륨/Mute/Solo 상태를 JSON으로 저장·복원합니다.
 
+### 6. 모바일 네이티브 앱 (Android Kotlin + iOS SwiftUI)
+로컬 동영상 플레이어 기능을 제외한 **모바일 전용 YouTube / Holodex / Nijidex 멀티뷰 & 실시간 채팅 앱**을 네이티브로 함께 제공합니다.
+- **Android (`mobile/android/`):** Kotlin + Jetpack Compose (Material 3 Dark) + Media3 ExoPlayer (`handleAudioFocus = false` 동시 오디오 믹싱)
+- **iOS (`mobile/ios/`):** Swift + SwiftUI (Modern Dark) + `AVAudioSession(.mixWithOthers)` + 다중 `AVPlayer` 동시 오디오 믹싱 (SideStore / AltStore / TrollStore용 무서명 `.ipa` 및 선택적 Internal TestFlight 지원)
+- **바형 스마트폰 (최대 2분할 상/하):** 각 방송의 **`채팅`** 버튼을 누르면 하단에 YouTube 채팅/댓글 창이 열립니다. **하단 방송의 채팅을 열면 해당 방송이 상단으로 이동**하고, **`×`** 버튼으로 닫으면 다시 하단으로 복귀하며 **상/하 어느 방송에서 채팅하든 두 방송의 음성은 끊김 없이 동시 출력**됩니다.
+- **폴드 펼침 / 태블릿 (최대 4분할 2×2):** 1~3분할 시 **빈 공간에 채팅창이 자동 노출**되며, 각 방송의 `채팅` 버튼으로 채팅 대상을 즉시 전환할 수 있습니다(4분할 시 우측 도킹 채팅 패널 토글).
+- **설정 → Google 로그인:** 영구 WebView 쿠키 세션으로 Google 로그인을 지원하여 실시간 채팅 및 댓글 작성이 가능합니다.
+- **자동 빌드 (GitHub Actions):** `.github/workflows/build-android.yml` (`.apk`) 및 `.github/workflows/build-ios.yml` (SideStore `.ipa`)에서 자동으로 빌드·아티팩트 업로드됩니다.
+
 ---
 
 ## 단축키
@@ -75,6 +84,12 @@ multi/
 │   ├── MultiPlayer.Core/            # 도메인 모델, IMediaPane, LayoutGridModel, 오디오 정책, Holodex API v2, JSON 저장소, i18n
 │   ├── MultiPlayer.Engine/          # libmpv P/Invoke 래퍼, lavfi 오디오 필터, yt-dlp 동시 추출 큐
 │   └── MultiPlayer.App/             # WinUI 3 앱, 4종 패인, OSC, 그리드 피커, 멀티뷰 호스트, 채팅/Holodex 패널
+├── mobile/
+│   ├── android/                     # Kotlin + Jetpack Compose + Media3 ExoPlayer 멀티 오디오 앱
+│   └── ios/                         # Swift + SwiftUI + AVPlayer 멀티 오디오 앱 (XcodeGen + SideStore IPA)
+├── .github/workflows/
+│   ├── build-android.yml            # Android APK 자동 빌드
+│   └── build-ios.yml                # iOS SideStore IPA (+ 선택적 Internal TestFlight) 자동 빌드
 └── tests/
     └── MultiPlayer.Core.Tests/      # xUnit 단위·통합 테스트
 ```

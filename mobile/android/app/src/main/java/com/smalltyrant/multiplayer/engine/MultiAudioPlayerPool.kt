@@ -1,0 +1,95 @@
+package com.smalltyrant.multiplayer.engine
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+
+/**
+ * Manages up to 4 simultaneous Media3 ExoPlayer instances.
+ * Critically sets handleAudioFocus = false on every ExoPlayer so Android's AudioFlinger
+ * mixes audio from ALL active streams simultaneously—even when a slot's video view is
+ * temporarily hidden while the user types in Live Chat!
+ */
+@OptIn(UnstableApi::class)
+class MultiAudioPlayerPool(private val appContext: Context) {
+
+    private val players = mutableMapOf<Int, ExoPlayer>()
+
+    fun getOrCreatePlayer(slotIndex: Int): ExoPlayer {
+        return players.getOrPut(slotIndex) {
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
+
+            ExoPlayer.Builder(appContext)
+                // Critical: disable per-player exclusive AudioFocus so multiple broadcasts mix simultaneously!
+                .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ false)
+                .build()
+                .apply {
+                    playWhenReady = true
+                }
+        }
+    }
+
+    fun getPlayerOrNull(slotIndex: Int): ExoPlayer? = players[slotIndex]
+
+    fun loadStream(slotIndex: Int, stream: ExtractedYouTubeStream) {
+        val player = getOrCreatePlayer(slotIndex)
+        val dsFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(stream.userAgent)
+            .setAllowCrossProtocolRedirects(true)
+
+        val mediaSource = when {
+            !stream.hlsUrl.isNullOrBlank() -> {
+                HlsMediaSource.Factory(dsFactory)
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(stream.hlsUrl)))
+            }
+            !stream.videoUrl.isNullOrBlank() && !stream.audioUrl.isNullOrBlank() -> {
+                val videoSrc = ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(stream.videoUrl)))
+                val audioSrc = ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(stream.audioUrl)))
+                MergingMediaSource(videoSrc, audioSrc)
+            }
+            !stream.videoUrl.isNullOrBlank() -> {
+                ProgressiveMediaSource.Factory(dsFactory)
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(stream.videoUrl)))
+            }
+            else -> return
+        }
+
+        player.setMediaSource(mediaSource)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    fun setEffectiveVolume(slotIndex: Int, volume: Float) {
+        players[slotIndex]?.volume = volume.coerceIn(0f, 1f)
+    }
+
+    fun setPaused(slotIndex: Int, paused: Boolean) {
+        players[slotIndex]?.playWhenReady = !paused
+    }
+
+    fun stopSlot(slotIndex: Int) {
+        players[slotIndex]?.apply {
+            stop()
+            clearMediaItems()
+        }
+    }
+
+    fun releaseAll() {
+        players.values.forEach { runCatching { it.release() } }
+        players.clear()
+    }
+}

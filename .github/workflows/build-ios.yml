@@ -1,0 +1,127 @@
+name: Build iOS SideStore IPA
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'mobile/ios/**'
+      - '.github/workflows/build-ios.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional GitHub Release tag (e.g. v1.0.7) to attach SideStore IPA'
+        required: false
+        default: ''
+      upload_testflight:
+        description: 'Upload signed archive to Internal TestFlight (requires App Store Connect secrets)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: mobile/ios
+        run: xcodegen generate
+
+      - name: Build Unsigned iOS App for SideStore / AltStore / TrollStore
+        run: |
+          xcodebuild \
+            -project mobile/ios/MultiPlayerIOS.xcodeproj \
+            -scheme MultiPlayer \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath mobile/ios/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Package SideStore IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R mobile/ios/build/Build/Products/Release-iphoneos/MultiPlayer.app dist/Payload/MultiPlayer.app
+          (cd dist && zip -r -y MultiPlayer-iOS-SideStore.ipa Payload)
+          rm -rf dist/Payload
+          ls -lh dist/MultiPlayer-iOS-SideStore.ipa
+
+      - name: Upload SideStore IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MultiPlayer-iOS-SideStore-IPA
+          path: dist/MultiPlayer-iOS-SideStore.ipa
+          retention-days: 30
+
+      - name: Attach SideStore IPA to GitHub Release (if requested)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          cp dist/MultiPlayer-iOS-SideStore.ipa "dist/MultiPlayer-${RELEASE_TAG}-ios-sidestore.ipa"
+          gh release upload "$RELEASE_TAG" "dist/MultiPlayer-${RELEASE_TAG}-ios-sidestore.ipa" --clobber
+
+      - name: Optional Internal TestFlight Upload
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_testflight == true && secrets.IOS_TEAM_ID != '' && secrets.APP_STORE_CONNECT_API_KEY != '' }}
+        env:
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          API_KEY_B64: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+        run: |
+          mkdir -p private_keys
+          echo "$API_KEY_B64" | base64 --decode > "private_keys/AuthKey_${KEY_ID}.p8"
+
+          xcodebuild \
+            -project mobile/ios/MultiPlayerIOS.xcodeproj \
+            -scheme MultiPlayer \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath mobile/ios/build/MultiPlayer.xcarchive \
+            DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$PWD/private_keys/AuthKey_${KEY_ID}.p8" \
+            -authenticationKeyID "$KEY_ID" \
+            -authenticationKeyIssuerID "$ISSUER_ID" \
+            archive
+
+          cat > mobile/ios/build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>upload</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>teamID</key>
+            <string>${IOS_TEAM_ID}</string>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath mobile/ios/build/MultiPlayer.xcarchive \
+            -exportPath mobile/ios/build/export \
+            -exportOptionsPlist mobile/ios/build/ExportOptions.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$PWD/private_keys/AuthKey_${KEY_ID}.p8" \
+            -authenticationKeyID "$KEY_ID" \
+            -authenticationKeyIssuerID "$ISSUER_ID"
