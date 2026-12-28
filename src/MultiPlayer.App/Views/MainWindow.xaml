@@ -36,7 +36,21 @@
                 <ColumnDefinition Width="144" />
             </Grid.ColumnDefinitions>
 
-            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" Margin="14,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" Margin="10,0,0,0" VerticalAlignment="Center">
+                <Button
+                    x:Name="BackToHolodexButton"
+                    Padding="8,3"
+                    CornerRadius="6"
+                    Background="#22FFFFFF"
+                    BorderThickness="0"
+                    Visibility="Collapsed"
+                    ToolTipService.ToolTip="Holodex 이전 화면으로 돌아가기 (Esc / 마우스 뒤로가기)"
+                    Click="BackToHolodexButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon Glyph="&#xE72B;" FontSize="11" />
+                        <TextBlock Text="Holodex" FontSize="11.5" />
+                    </StackPanel>
+                </Button>
                 <TextBlock
                     x:Name="TopTitleText"
                     Text=""
@@ -46,12 +60,14 @@
                     MaxWidth="460"
                     TextTrimming="CharacterEllipsis"
                     VerticalAlignment="Center"
+                    IsHitTestVisible="False"
                     Visibility="Collapsed" />
                 <Border
                     x:Name="TopModeBadge"
                     Padding="7,2"
                     CornerRadius="8"
                     Background="#334CC2FF"
+                    IsHitTestVisible="False"
                     Visibility="Collapsed">
                     <TextBlock
                         x:Name="TopModeBadgeText"

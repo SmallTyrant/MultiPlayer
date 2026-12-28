@@ -58,6 +58,7 @@ public sealed partial class MainWindow : Window
     private LayoutGridModel _layout = null!;
     private MultiViewHostControl? _multiViewHost;
     private bool _startupHolodexActive;
+    private bool _startupHolodexInitialized;
     private VideoTransformOptions _transform = new();
     private TimeSpan _audioDelay = TimeSpan.Zero;
     private bool _cursorHidden;
@@ -87,7 +88,7 @@ public sealed partial class MainWindow : Window
             _audioPolicy);
 
         WindowHelper.ConfigureFramelessWindow(this);
-        SetTitleBar(TopTitleBar);
+        SetTitleBar(DragRegion);
 
         _oscHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.6) };
         _oscHideTimer.Tick += (_, _) => HideChrome();
@@ -110,6 +111,9 @@ public sealed partial class MainWindow : Window
         WireOscEvents();
         ChatPanel.CloseRequested += (_, _) => SetChatPanelVisibility(false, userInitiated: true);
         WireStartupHolodexEvents();
+
+        // Catch mouse Back button (XButton1) anywhere in the window even over video SwapChainPanel.
+        RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(RootGrid_PointerPressed), handledEventsToo: true);
 
         Closed += OnWindowClosed;
 
@@ -159,6 +163,7 @@ public sealed partial class MainWindow : Window
         _startupHolodexActive = true;
         StartupHolodexView.Visibility = Visibility.Visible;
         OscBar.Visibility = Visibility.Collapsed;
+        BackToHolodexButton.Visibility = Visibility.Collapsed;
     }
 
     private void HideStartupHolodex()
@@ -169,7 +174,63 @@ public sealed partial class MainWindow : Window
         _startupHolodexActive = false;
         StartupHolodexView.Visibility = Visibility.Collapsed;
         OscBar.Visibility = Visibility.Visible;
+        UpdateBackToHolodexButtonVisibility();
     }
+
+    private void UpdateBackToHolodexButtonVisibility()
+    {
+        BackToHolodexButton.Visibility =
+            !_startupHolodexActive &&
+            _layout is not null &&
+            _layout.Mode == ViewMode.Single
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+    }
+
+    private async Task ReturnToStartupHolodexAsync()
+    {
+        if (_startupHolodexActive) return;
+
+        // If a cell is temporarily maximized in Multi-View, first exit 100% zoom back to the grid.
+        if (_layout.Mode == ViewMode.MultiView && _layout.MaximizedCellIndex is int maxIdx)
+        {
+            ToggleCellMaximize(maxIdx);
+            return;
+        }
+
+        // Only return to the full Holodex browser screen from Single Mode.
+        if (_layout.Mode != ViewMode.Single) return;
+
+        await SaveCurrentResumePositionAsync();
+
+        // Stop & dispose active single playback cleanly so audio stops immediately.
+        var clearResult = _layout.ClearCell(0, () => CreateEmptySlotPane(0));
+        foreach (var removed in clearResult.RemovedPanes)
+        {
+            DetachPaneEvents(removed);
+            await removed.DisposeAsync();
+        }
+
+        _resumeSaveTimer.Stop();
+        SetChatPanelVisibility(false, userInitiated: false);
+        RenderCurrentStage();
+        ShowStartupHolodex();
+
+        if (!_startupHolodexInitialized)
+        {
+            _startupHolodexInitialized = true;
+            await StartupHolodexView.InitializeAsync(
+                _settings.HolodexApiKey,
+                _settings.HolodexPreferredOrg,
+                "Holodex — 방송 선택",
+                showQuickMediaButtons: true);
+        }
+
+        ShowToast("Holodex 화면으로 돌아왔습니다");
+    }
+
+    private async void BackToHolodexButton_Click(object sender, RoutedEventArgs e) =>
+        await ReturnToStartupHolodexAsync();
 
     private IMediaPane FocusedPane => _layout.FocusedCell.Pane;
 
@@ -199,6 +260,7 @@ public sealed partial class MainWindow : Window
             _layout.Cells[0].Pane.Kind == PaneKind.EmptySlot)
         {
             ShowStartupHolodex();
+            _startupHolodexInitialized = true;
             await StartupHolodexView.InitializeAsync(
                 _settings.HolodexApiKey,
                 _settings.HolodexPreferredOrg,
@@ -371,6 +433,7 @@ public sealed partial class MainWindow : Window
         }
 
         UpdateWindowTitle();
+        UpdateBackToHolodexButtonVisibility();
         UpdateOscFromFocusedPane();
         UpdateAudioBadges();
     }
@@ -1774,6 +1837,32 @@ public sealed partial class MainWindow : Window
 
     private void RootGrid_PointerMoved(object sender, PointerRoutedEventArgs e) => ShowChrome();
 
+    private async void RootGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var props = e.GetCurrentPoint(RootGrid).Properties;
+        if (props.PointerUpdateKind != PointerUpdateKind.XButton1Pressed && !props.IsXButton1Pressed)
+            return;
+
+        // When already inside the Holodex browser or Chat WebView, let WebView handle Back normally.
+        if (_startupHolodexActive)
+            return;
+        if (e.OriginalSource is DependencyObject src && IsDescendantOf(src, ChatPanel))
+            return;
+
+        if (WindowHelper.IsFullscreen(this))
+        {
+            ToggleFullscreen();
+            e.Handled = true;
+            return;
+        }
+
+        if (_layout.Mode == ViewMode.Single || _layout.MaximizedCellIndex is not null)
+        {
+            e.Handled = true;
+            await ReturnToStartupHolodexAsync();
+        }
+    }
+
     private void RootGrid_PointerExited(object sender, PointerRoutedEventArgs e)
     {
         if (_cursorHidden)
@@ -1971,9 +2060,30 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 break;
 
-            case VirtualKey.Escape when WindowHelper.IsFullscreen(this):
-                ToggleFullscreen();
-                e.Handled = true;
+            case VirtualKey.Escape:
+                if (WindowHelper.IsFullscreen(this))
+                {
+                    ToggleFullscreen();
+                    e.Handled = true;
+                }
+                else if (!_startupHolodexActive && (_layout.Mode == ViewMode.Single || _layout.MaximizedCellIndex is not null))
+                {
+                    await ReturnToStartupHolodexAsync();
+                    e.Handled = true;
+                }
+                break;
+
+            case VirtualKey.GoBack:
+                if (WindowHelper.IsFullscreen(this))
+                {
+                    ToggleFullscreen();
+                    e.Handled = true;
+                }
+                else if (!_startupHolodexActive && (_layout.Mode == ViewMode.Single || _layout.MaximizedCellIndex is not null))
+                {
+                    await ReturnToStartupHolodexAsync();
+                    e.Handled = true;
+                }
                 break;
 
             case VirtualKey.O when ctrl:

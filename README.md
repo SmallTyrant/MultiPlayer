@@ -46,6 +46,7 @@ Windows용 심플 고화질 동영상 플레이어 (**Single Mode + YouTube Mult
 | `↑` / `↓` | 포커스 셀 볼륨 조절 (0~200%) |
 | `M` | 포커스 셀 음소거 토글 |
 | `F` / `Alt+Enter` / 더블클릭 | 전체화면 토글 |
+| `Esc` / 마우스 뒤로가기(`XButton1`) | 전체화면 해제 → 단일 재생 중 Holodex 이전 화면으로 복귀 |
 | `Ctrl+O` / `Ctrl+U` / `Ctrl+H` | 로컬 파일 열기 / YouTube URL 열기 / Holodex 방송 선택 |
 | `1` ~ `9` | 멀티뷰 셀 포커스 이동 (채팅창 자동 동기화) |
 | `C` | 오른쪽 YouTube 채팅/댓글 패널 토글 |
