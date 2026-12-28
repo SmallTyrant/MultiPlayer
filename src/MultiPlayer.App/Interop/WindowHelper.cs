@@ -14,6 +14,9 @@ internal static class WindowHelper
     [DllImport("user32.dll")]
     private static extern int ShowCursor(bool bShow);
 
+    [DllImport("user32.dll")]
+    private static extern nint SetCursor(nint hCursor);
+
     public static nint GetHwnd(Window window) => WindowNative.GetWindowHandle(window);
 
     public static AppWindow GetAppWindow(Window window)
@@ -81,6 +84,7 @@ internal static class WindowHelper
         else
         {
             while (ShowCursor(false) >= 0) { }
+            SetCursor(nint.Zero);
         }
     }
 }

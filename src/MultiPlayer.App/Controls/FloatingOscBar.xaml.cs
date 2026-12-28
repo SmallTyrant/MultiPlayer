@@ -66,6 +66,11 @@ public sealed partial class FloatingOscBar : UserControl
         _suppressVolumeEvent = false;
     }
 
+    public void SetChatButtonVisible(bool visible)
+    {
+        ChatButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     public void UpdateAudioModeBadge(string? badgeText)
     {
         if (string.IsNullOrWhiteSpace(badgeText))

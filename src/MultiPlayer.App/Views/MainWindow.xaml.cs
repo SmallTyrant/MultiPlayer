@@ -64,6 +64,7 @@ public sealed partial class MainWindow : Window
     private TimeSpan _audioDelay = TimeSpan.Zero;
     private bool _cursorHidden;
     private bool _isPointerOverOsc;
+    private Point _lastPointerPosition = new(-1, -1);
     private bool _isChatPanelVisible;
     private bool _wasChatVisibleBeforeFullscreen;
     private bool _userManuallyHidChat;
@@ -92,7 +93,7 @@ public sealed partial class MainWindow : Window
         WindowHelper.ConfigureFramelessWindow(this);
         SetTitleBar(DragRegion);
 
-        _oscHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.6) };
+        _oscHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.0) };
         _oscHideTimer.Tick += (_, _) => HideChrome();
 
         _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
@@ -1342,6 +1343,16 @@ public sealed partial class MainWindow : Window
             SetChatPanelVisibility(true, userInitiated: false);
         }
 
+        if (isFull)
+        {
+            // Start 3-second idle countdown immediately upon entering fullscreen so cursor hides after 3s.
+            ResetOscHideTimer();
+        }
+        else
+        {
+            ShowChrome();
+        }
+
         UpdateOscFromFocusedPane();
     }
 
@@ -2063,11 +2074,13 @@ public sealed partial class MainWindow : Window
         {
             var pane = FocusedPane;
             string oscTitle = pane.Kind == PaneKind.EmptySlot ? "MultiPlayer" : pane.Title;
+            bool isYouTube = pane.Source?.Kind == MediaSourceKind.YouTubeUrl;
             OscBar.UpdatePlaybackState(
                 pane.State == PanePlaybackState.Playing,
                 oscTitle,
                 pane.PlaybackSpeed,
                 WindowHelper.IsFullscreen(this));
+            OscBar.SetChatButtonVisible(isYouTube);
             OscBar.UpdateTimeline(pane.Position, pane.Duration);
             OscBar.UpdateVolume(pane.AudioState.VolumePercent, pane.AudioState.IsMuted);
         });
@@ -2076,6 +2089,7 @@ public sealed partial class MainWindow : Window
     private void ShowChrome()
     {
         OscBar.Opacity = 1;
+        OscBar.IsHitTestVisible = true;
         if (_cursorHidden)
         {
             WindowHelper.SetCursorVisible(true);
@@ -2088,7 +2102,9 @@ public sealed partial class MainWindow : Window
     private void ResetOscHideTimer()
     {
         _oscHideTimer.Stop();
-        if (!_isPointerOverOsc && _layout.Cells.Any(c => c.Pane.State == PanePlaybackState.Playing))
+        bool isFullscreen = WindowHelper.IsFullscreen(this);
+        bool anyPlaying = _layout.Cells.Any(c => c.Pane.State == PanePlaybackState.Playing);
+        if (!_isPointerOverOsc && !_startupHolodexActive && (isFullscreen || anyPlaying))
         {
             _oscHideTimer.Start();
         }
@@ -2097,11 +2113,14 @@ public sealed partial class MainWindow : Window
     private void HideChrome()
     {
         _oscHideTimer.Stop();
-        if (_isPointerOverOsc || !_layout.Cells.Any(c => c.Pane.State == PanePlaybackState.Playing))
+        bool isFullscreen = WindowHelper.IsFullscreen(this);
+        bool anyPlaying = _layout.Cells.Any(c => c.Pane.State == PanePlaybackState.Playing);
+        if (_isPointerOverOsc || _startupHolodexActive || (!isFullscreen && !anyPlaying))
             return;
 
         OscBar.Opacity = 0;
-        if (!_cursorHidden && _layout.Mode == ViewMode.Single && !_isChatPanelVisible)
+        OscBar.IsHitTestVisible = false;
+        if (!_cursorHidden && (isFullscreen || (_layout.Mode == ViewMode.Single && !_isChatPanelVisible)))
         {
             WindowHelper.SetCursorVisible(false);
             _cursorHidden = true;
@@ -2272,7 +2291,16 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void RootGrid_PointerMoved(object sender, PointerRoutedEventArgs e) => ShowChrome();
+    private void RootGrid_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        var pos = e.GetCurrentPoint(RootGrid).Position;
+        // Ignore spurious 0px/sub-pixel synthetic PointerMoved events from SwapChain updates so the 3s hide timer completes reliably.
+        if (Math.Abs(pos.X - _lastPointerPosition.X) < 2.0 && Math.Abs(pos.Y - _lastPointerPosition.Y) < 2.0)
+            return;
+
+        _lastPointerPosition = pos;
+        ShowChrome();
+    }
 
     private async void RootGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
@@ -2420,6 +2448,34 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void RootGrid_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // Intercept Enter BEFORE any focused toolbar button (like TopOpenFileButton) can handle it as a Click.
+        if (e.Key != VirtualKey.Enter)
+            return;
+
+        if (_startupHolodexActive)
+            return;
+
+        if (e.OriginalSource is DependencyObject src &&
+            (IsDescendantOf(src, ChatPanel) ||
+             IsDescendantOf(src, StartupHolodexView) ||
+             src is TextBox or PasswordBox or RichEditBox or NumberBox))
+        {
+            return;
+        }
+
+        // Do not hijack Enter when a modal ContentDialog is open.
+        if (Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(RootGrid.XamlRoot)
+            .Any(p => p.Child is ContentDialog))
+        {
+            return;
+        }
+
+        ToggleFullscreen();
+        e.Handled = true;
+    }
+
     private async void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         // Do not hijack keyboard shortcuts while user is typing inside the YouTube Chat or Startup Holodex view.
@@ -2486,12 +2542,7 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 break;
 
-            case VirtualKey.F:
-                ToggleFullscreen();
-                e.Handled = true;
-                break;
-
-            case VirtualKey.Enter when alt:
+            case VirtualKey.Enter:
                 ToggleFullscreen();
                 e.Handled = true;
                 break;

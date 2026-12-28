@@ -177,6 +177,7 @@
                         Background="Transparent"
                         BorderThickness="0"
                         Padding="6"
+                        Visibility="Collapsed"
                         Click="ChatButton_Click">
                         <FontIcon Glyph="&#xE8F2;" FontSize="14" />
                     </Button>
@@ -193,10 +194,12 @@
 
                     <Button
                         x:Name="FullscreenButton"
-                        ToolTipService.ToolTip="전체화면 (F)"
+                        ToolTipService.ToolTip="전체화면 (Enter)"
                         Background="Transparent"
                         BorderThickness="0"
                         Padding="6"
+                        IsTabStop="False"
+                        AllowFocusOnInteraction="False"
                         Click="FullscreenButton_Click">
                         <FontIcon x:Name="FullscreenIcon" Glyph="&#xE740;" FontSize="14" />
                     </Button>

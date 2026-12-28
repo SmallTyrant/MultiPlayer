@@ -14,6 +14,7 @@
         Drop="RootGrid_Drop"
         PointerMoved="RootGrid_PointerMoved"
         PointerExited="RootGrid_PointerExited"
+        PreviewKeyDown="RootGrid_PreviewKeyDown"
         KeyDown="RootGrid_KeyDown">
 
         <Grid.RowDefinitions>
@@ -43,6 +44,8 @@
                     CornerRadius="6"
                     Background="#22FFFFFF"
                     BorderThickness="0"
+                    IsTabStop="False"
+                    AllowFocusOnInteraction="False"
                     ToolTipService.ToolTip="로컬 파일 열기 (Ctrl+O)"
                     Click="TopOpenFileButton_Click">
                     <StackPanel Orientation="Horizontal" Spacing="5">
@@ -57,6 +60,8 @@
                     CornerRadius="6"
                     Background="#22FFFFFF"
                     BorderThickness="0"
+                    IsTabStop="False"
+                    AllowFocusOnInteraction="False"
                     ToolTipService.ToolTip="Holodex (Hololive) 화면으로 이동 (Esc / 마우스 뒤로가기)"
                     Click="BackToHolodexButton_Click">
                     <StackPanel Orientation="Horizontal" Spacing="5">
@@ -71,6 +76,8 @@
                     CornerRadius="6"
                     Background="#22FFFFFF"
                     BorderThickness="0"
+                    IsTabStop="False"
+                    AllowFocusOnInteraction="False"
                     ToolTipService.ToolTip="Nijidex (Nijisanji) 화면으로 이동"
                     Click="NijidexButton_Click">
                     <StackPanel Orientation="Horizontal" Spacing="5">
