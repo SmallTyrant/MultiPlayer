@@ -130,12 +130,13 @@ private fun CompactModernTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(
-            text = "MultiPlayer",
-            color = AccentCyan,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold
-        )
+            val verText = remember { "v1.1.0" }
+            Text(
+                text = "MultiPlayer $verText",
+                color = AccentCyan,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
 
         Spacer(Modifier.width(4.dp))
 

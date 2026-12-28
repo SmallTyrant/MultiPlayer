@@ -172,11 +172,17 @@ class MultiViewViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     state.copy(
                         slots = updatedSlots,
-                        toastMessage = "셀 #${slotIndex + 1}: 공식 Web 임베드로 자동 전환됨"
+                        toastMessage = "셀 #${slotIndex + 1}: 웹 모드로 전환됨 (${err.message?.take(40) ?: "제한된 스트림"})"
                     )
                 }
             }
         }
+    }
+
+    fun retryNativeSlot(slotIndex: Int) {
+        val cur = _uiState.value.slots.getOrNull(slotIndex) ?: return
+        val vid = cur.videoId ?: return
+        loadYouTubeInSlot(slotIndex, vid, cur.title)
     }
 
     fun clearSlot(slotIndex: Int) {

@@ -171,6 +171,7 @@ fun HolodexPickerDialog(
                                     )
                                 }
                             }
+                            tag = holodexUrl
                             loadUrl(holodexUrl)
                         }
                     },

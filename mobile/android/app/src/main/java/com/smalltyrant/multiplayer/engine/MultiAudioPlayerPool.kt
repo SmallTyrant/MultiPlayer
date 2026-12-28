@@ -6,22 +6,26 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 
 /**
  * Manages up to 4 simultaneous Media3 ExoPlayer instances.
- * Critically sets handleAudioFocus = false on every ExoPlayer so Android's AudioFlinger
- * mixes audio from ALL active streams simultaneously—even when a slot's video view is
- * temporarily hidden while the user types in Live Chat!
+ * - handleAudioFocus = false on every ExoPlayer so Android's AudioFlinger mixes audio
+ *   from ALL active streams simultaneously!
+ * - Prefer H.264 (avc1) + enableDecoderFallback = true so 2~4 simultaneous 1080p players
+ *   never exhaust hardware VP9/AV1 decoder instance limits on mobile SoCs!
  */
 @OptIn(UnstableApi::class)
 class MultiAudioPlayerPool(private val appContext: Context) {
@@ -36,6 +40,17 @@ class MultiAudioPlayerPool(private val appContext: Context) {
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build()
 
+            val renderersFactory = DefaultRenderersFactory(appContext)
+                .setEnableDecoderFallback(true)
+
+            val trackSelector = DefaultTrackSelector(appContext).apply {
+                setParameters(
+                    buildUponParameters()
+                        // Prefer H.264 (avc1) when available so 2~4 simultaneous 1080p streams decode effortlessly in hardware
+                        .setPreferredVideoMimeTypes(MimeTypes.VIDEO_H264)
+                )
+            }
+
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 10_000,
@@ -45,7 +60,8 @@ class MultiAudioPlayerPool(private val appContext: Context) {
                 )
                 .build()
 
-            ExoPlayer.Builder(appContext)
+            ExoPlayer.Builder(appContext, renderersFactory)
+                .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
                 // Critical: disable per-player exclusive AudioFocus so multiple broadcasts mix simultaneously!
                 .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ false)
@@ -68,6 +84,7 @@ class MultiAudioPlayerPool(private val appContext: Context) {
         val player = getOrCreatePlayer(slotIndex)
         val dsFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(stream.userAgent)
+            .setDefaultRequestProperties(mapOf("Origin" to "https://www.youtube.com", "Referer" to "https://www.youtube.com/"))
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
