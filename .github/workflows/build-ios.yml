@@ -75,13 +75,17 @@ jobs:
           gh release upload "$RELEASE_TAG" "dist/MultiPlayer-${RELEASE_TAG}-ios-sidestore.ipa" --clobber
 
       - name: Optional Internal TestFlight Upload
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_testflight == true && secrets.IOS_TEAM_ID != '' && secrets.APP_STORE_CONNECT_API_KEY != '' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload_testflight == true }}
         env:
           IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
           KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           API_KEY_B64: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
         run: |
+          if [ -z "$IOS_TEAM_ID" ] || [ -z "$API_KEY_B64" ]; then
+            echo "Skipping TestFlight upload: IOS_TEAM_ID or APP_STORE_CONNECT_API_KEY secret not set."
+            exit 0
+          fi
           mkdir -p private_keys
           echo "$API_KEY_B64" | base64 --decode > "private_keys/AuthKey_${KEY_ID}.p8"
 
