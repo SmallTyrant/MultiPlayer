@@ -265,13 +265,14 @@ public sealed class YouTubeAndStoreTests
     }
 
     [Fact]
-    public void AdaptiveQualityCap_ScalesByCellCount()
+    public void AdaptiveQualityCap_DefaultsToHighestResolutionAcrossAllSplitCounts()
     {
         Assert.Equal(0, YouTubeUrlParser.DetermineAdaptiveQualityCap(1, VideoQualityCap.Original));
-        Assert.Equal(1080, YouTubeUrlParser.DetermineAdaptiveQualityCap(4, VideoQualityCap.Original));
-        Assert.Equal(720, YouTubeUrlParser.DetermineAdaptiveQualityCap(6, VideoQualityCap.Original));
-        Assert.Equal(480, YouTubeUrlParser.DetermineAdaptiveQualityCap(9, VideoQualityCap.Original));
+        Assert.Equal(0, YouTubeUrlParser.DetermineAdaptiveQualityCap(4, VideoQualityCap.Original));
+        Assert.Equal(0, YouTubeUrlParser.DetermineAdaptiveQualityCap(6, VideoQualityCap.Original));
+        Assert.Equal(0, YouTubeUrlParser.DetermineAdaptiveQualityCap(9, VideoQualityCap.Original));
         Assert.Equal(1080, YouTubeUrlParser.DetermineAdaptiveQualityCap(9, VideoQualityCap.Max1080p));
+        Assert.Equal(720, YouTubeUrlParser.DetermineAdaptiveQualityCap(4, VideoQualityCap.Max720p));
     }
 
     [Fact]

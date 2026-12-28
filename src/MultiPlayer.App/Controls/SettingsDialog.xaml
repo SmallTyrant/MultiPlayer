@@ -67,10 +67,10 @@
             <ToggleSwitch x:Name="HolodexStartupToggle" Header="프로그램 시작 시 Holodex 화면 표시" />
 
             <ComboBox x:Name="QualityOverrideCombo" Header="YouTube 해상도 상한" HorizontalAlignment="Stretch">
-                <ComboBoxItem Tag="Original" Content="분할 수 자동 적응 (1칸=원본/4K, 2~4칸=1080p, 5~9칸=720p/480p)" />
-                <ComboBoxItem Tag="Max1080p" Content="최대 1080p 고정" />
-                <ComboBoxItem Tag="Max720p" Content="최대 720p 고정" />
-                <ComboBoxItem Tag="Max480p" Content="최대 480p 고정" />
+                <ComboBoxItem Tag="Original" Content="최고 화질 우선 (기본 · 분할 시에도 원본/1080p/1440p/4K)" />
+                <ComboBoxItem Tag="Max1080p" Content="최대 1080p 제한" />
+                <ComboBoxItem Tag="Max720p" Content="최대 720p 제한" />
+                <ComboBoxItem Tag="Max480p" Content="최대 480p 제한" />
             </ComboBox>
 
             <ComboBox x:Name="LanguageCombo" Header="언어 (Language)" HorizontalAlignment="Stretch">

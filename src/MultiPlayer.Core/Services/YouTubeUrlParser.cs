@@ -147,16 +147,11 @@ public static partial class YouTubeUrlParser
 
     public static int DetermineAdaptiveQualityCap(int totalCellCount, Models.VideoQualityCap manualOverride)
     {
-        if (manualOverride != Models.VideoQualityCap.Original)
-            return (int)manualOverride;
-
-        return totalCellCount switch
-        {
-            <= 1 => 0,     // Best / 4K+
-            <= 4 => 1080,  // 2~4 panes -> up to 1080p
-            <= 6 => 720,   // 5~6 panes -> up to 720p
-            _ => 480       // 7~9 panes -> up to 480p for smooth multi-decode
-        };
+        // Always prefer highest available resolution (1080p / 1440p / 4K) even in Multi-View,
+        // unless the user explicitly selects a manual resolution cap in Settings.
+        return manualOverride != Models.VideoQualityCap.Original
+            ? (int)manualOverride
+            : 0;
     }
 
     private static Dictionary<string, string> ParseQueryString(string query)
