@@ -1,6 +1,7 @@
 # Build outputs
 bin/
 obj/
+dist/
 .vs/
 *.user
 *.suo
