@@ -1,5 +1,7 @@
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using MultiPlayer.Core.Models;
+using MultiPlayer.Engine.SystemIntegration;
 
 namespace MultiPlayer.App.Controls;
 
@@ -23,6 +25,63 @@ public sealed partial class SettingsDialog : ContentDialog
         CheckUpdatesToggle.IsOn = current.CheckUpdatesOnStartup;
         SelectByTag(QualityOverrideCombo, current.ManualYouTubeQualityOverride.ToString());
         SelectByTag(LanguageCombo, current.Language);
+        RefreshAssociationStatus();
+    }
+
+    private void RefreshAssociationStatus()
+    {
+        var status = FileAssociationService.GetStatus();
+        if (status.IsRegistered && status.MatchesCurrentExecutable)
+        {
+            AssociationStatusText.Text = "상태: 등록됨 (MKV, MP4, MOV, AVI, WebM, TS, FLAC 등 연결 가능)";
+        }
+        else if (status.IsRegistered)
+        {
+            AssociationStatusText.Text = $"상태: 다른 경로로 등록되어 있음 ({status.RegisteredExecutablePath}) — '확장자 연결 등록'을 눌러 현재 실행 경로로 갱신하세요.";
+        }
+        else
+        {
+            AssociationStatusText.Text = "상태: 미등록 (등록 시 탐색기 우클릭 및 기본 프로그램 선택에 MultiPlayer가 추가됩니다)";
+        }
+    }
+
+    private void RegisterAssocButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            FileAssociationService.RegisterAll();
+            RefreshAssociationStatus();
+        }
+        catch (Exception ex)
+        {
+            AssociationStatusText.Text = $"등록 오류: {ex.Message}";
+        }
+    }
+
+    private void OpenDefaultAppsButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            FileAssociationService.OpenWindowsDefaultAppsSettings();
+            RefreshAssociationStatus();
+        }
+        catch (Exception ex)
+        {
+            AssociationStatusText.Text = $"Windows 기본 앱 설정 열기 실패: {ex.Message}";
+        }
+    }
+
+    private void UnregisterAssocButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            FileAssociationService.UnregisterAll();
+            RefreshAssociationStatus();
+        }
+        catch (Exception ex)
+        {
+            AssociationStatusText.Text = $"해제 오류: {ex.Message}";
+        }
     }
 
     public void ApplyTo(AppSettings target)

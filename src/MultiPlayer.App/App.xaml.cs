@@ -41,11 +41,12 @@ public partial class App : Application
         _mainWindow.Closed += (_, _) => Logger.Dispose();
         _mainWindow.Activate();
 
-        // Support opening a local video file passed via command-line arguments.
+        // Support opening one or more local media files passed via Explorer file association / command line.
         string[] cmdArgs = Environment.GetCommandLineArgs();
-        if (cmdArgs.Length > 1 && File.Exists(cmdArgs[1]) && _mainWindow is MainWindow mw)
+        var initialFiles = cmdArgs.Skip(1).Where(File.Exists).ToList();
+        if (initialFiles.Count > 0 && _mainWindow is MainWindow mw)
         {
-            _ = mw.OpenInitialFileAsync(cmdArgs[1]);
+            _ = mw.OpenInitialFilesAsync(initialFiles);
         }
     }
 

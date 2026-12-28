@@ -11,6 +11,7 @@ using MultiPlayer.Core.Abstractions;
 using MultiPlayer.Core.Layout;
 using MultiPlayer.Core.Models;
 using MultiPlayer.Core.Services;
+using MultiPlayer.Engine.SystemIntegration;
 using MultiPlayer.Engine.YouTube;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
@@ -62,6 +63,7 @@ public sealed partial class MainWindow : Window
     private MultiViewHostControl? _multiViewHost;
     private bool _startupHolodexActive;
     private bool _startupHolodexInitialized;
+    private bool _launchedWithInitialFile;
     private VideoTransformOptions _transform = new();
     private TimeSpan _audioDelay = TimeSpan.Zero;
     private bool _cursorHidden;
@@ -280,7 +282,8 @@ public sealed partial class MainWindow : Window
         UpdateAudioBadges();
 
         // On initial startup in Single Mode with no loaded media, open the Holodex screen automatically.
-        if (_settings.HolodexShowOnStartup &&
+        if (!_launchedWithInitialFile &&
+            _settings.HolodexShowOnStartup &&
             _layout.Mode == ViewMode.Single &&
             _layout.Cells[0].Pane.Kind == PaneKind.EmptySlot)
         {
@@ -293,6 +296,13 @@ public sealed partial class MainWindow : Window
                 showQuickMediaButtons: true,
                 hiddenChannels: _settings.HiddenHolodexChannels,
                 hiddenVideos: _settings.HiddenHolodexVideos);
+        }
+
+        // Keep registered executable path up to date if user already registered associations and moved the portable folder.
+        var assocStatus = FileAssociationService.GetStatus();
+        if (assocStatus.IsRegistered && !assocStatus.MatchesCurrentExecutable)
+        {
+            try { FileAssociationService.RegisterAll(); } catch { }
         }
 
         if (_settings.CheckUpdatesOnStartup)
@@ -449,10 +459,24 @@ public sealed partial class MainWindow : Window
         ShowToast($"Holodex 로컬 숨김 목록 저장됨 (방송인 {_settings.HiddenHolodexChannels.Count}, 방송 {_settings.HiddenHolodexVideos.Count})");
     }
 
-    public async Task OpenInitialFileAsync(string path)
+    public async Task OpenInitialFilesAsync(IReadOnlyList<string> paths)
     {
+        if (paths.Count == 0) return;
+        _launchedWithInitialFile = true;
         HideStartupHolodex();
-        await OpenLocalFileInCellAsync(0, path);
+
+        var mediaFiles = paths.Where(p => VideoExtensions.Contains(Path.GetExtension(p))).ToList();
+        if (mediaFiles.Count > 0)
+        {
+            _playlist.Clear();
+            _playlist.AddRange(mediaFiles);
+            _playlistIndex = 0;
+            await OpenLocalFileInCellAsync(0, mediaFiles[0]);
+        }
+        else
+        {
+            await OpenLocalFileInCellAsync(0, paths[0]);
+        }
     }
 
     private EmptySlotPane CreateEmptySlotPane(int cellIndexHint = -1)
@@ -1803,6 +1827,51 @@ public sealed partial class MainWindow : Window
             await ChatPanel.StartGoogleLoginAsync();
         };
         flyout.Items.Add(googleLoginItem);
+
+        var assocSub = new MenuFlyoutSubItem { Text = "기본 프로그램 / 확장자 연결" };
+        var registerAssocItem = new MenuFlyoutItem { Text = "동영상 확장자 연결 등록 (탐색기 우클릭 포함)" };
+        registerAssocItem.Click += (_, _) =>
+        {
+            try
+            {
+                FileAssociationService.RegisterAll();
+                ShowToast("동영상 확장자 연결 및 탐색기 우클릭 메뉴가 등록되었습니다.");
+            }
+            catch (Exception ex)
+            {
+                ShowToast($"확장자 등록 실패: {ex.Message}");
+            }
+        };
+        var openDefaultAppsItem = new MenuFlyoutItem { Text = "기본 프로그램 변경 (Windows 기본 앱 설정 열기)" };
+        openDefaultAppsItem.Click += (_, _) =>
+        {
+            try
+            {
+                FileAssociationService.OpenWindowsDefaultAppsSettings();
+            }
+            catch (Exception ex)
+            {
+                ShowToast($"Windows 설정 열기 실패: {ex.Message}");
+            }
+        };
+        var unregisterAssocItem = new MenuFlyoutItem { Text = "확장자 연결 해제" };
+        unregisterAssocItem.Click += (_, _) =>
+        {
+            try
+            {
+                FileAssociationService.UnregisterAll();
+                ShowToast("동영상 확장자 연결이 해제되었습니다.");
+            }
+            catch (Exception ex)
+            {
+                ShowToast($"확장자 해제 실패: {ex.Message}");
+            }
+        };
+        assocSub.Items.Add(registerAssocItem);
+        assocSub.Items.Add(openDefaultAppsItem);
+        assocSub.Items.Add(new MenuFlyoutSeparator());
+        assocSub.Items.Add(unregisterAssocItem);
+        flyout.Items.Add(assocSub);
 
         var checkUpdateItem = new MenuFlyoutItem { Text = "업데이트 확인 (GitHub)" };
         checkUpdateItem.Click += async (_, _) => await CheckForGitHubUpdateAsync(manualTrigger: true);

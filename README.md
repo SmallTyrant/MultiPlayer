@@ -11,7 +11,7 @@ Windows용 심플 고화질 동영상 플레이어 (**Single Mode + YouTube Mult
 - **광범위한 포맷 & 무손실 재생:** `libmpv` (FFmpeg 기반)로 H.264, HEVC, AV1, VP9, ProRes, FFV1, MKV/MP4/MOV/AVI/WebM/TS 및 FLAC, ALAC, WAV/PCM, DSD, TrueHD, DTS-HD MA, Opus 지원
 - **D3D11 Composition 렌더링:** `vo=gpu-next` + `d3d11-output-mode=composition`을 WinUI 3 `SwapChainPanel`에 직접 바인딩하여 Airspace 충돌 없이 Acrylic 플로팅 컨트롤(OSC)과 오버레이 합성
 - **하드웨어 가속 & HDR:** D3D11VA / NVDEC / 자동 / 소프트웨어 전환, `Spline36` / `EWA Lanczos` 스케일러, HDR 자동 톤매핑 및 패스스루
-- **재생 편의 기능:** 파일/폴더/자막 드래그&드롭, 재생목록 자동 연속 재생, 구간 탐색, 프레임 이동(`.` / `,`), 배속(`0.25x~4.0x`, 피치 보정), A-B 구간 반복(`L`), 회전/좌우 반전/비율, 무손실 PNG 스크린샷(`S`), 마지막 위치 이어보기, 항상 위, 재생 통계 HUD(`Tab` / `Ctrl+J`)
+- **재생 편의 기능:** 파일/폴더/자막 드래그&드롭, 재생목록 자동 연속 재생, 동영상 확장자 연결 및 Windows 기본 앱(탐색기 우클릭 `MultiPlayer로 재생` / `연결 프로그램`) 등록·해제, 구간 탐색, 프레임 이동(`.` / `,`), 배속(`0.25x~4.0x`, 피치 보정), A-B 구간 반복(`L`), 회전/좌우 반전/비율, 무손실 PNG 스크린샷(`S`), 마지막 위치 이어보기, 항상 위, 재생 통계 HUD(`Tab` / `Ctrl+J`)
 
 ### 2. 우클릭 그리드 피커 & 멀티뷰 (최대 9분할)
 - **구글 시트형 4×4 그리드 피커:** 우클릭 메뉴의 `화면 분할 ▸`에 마우스를 올리면 우측 서브 팝업으로 4×4 매트릭스가 표시됩니다(`열 × 행 ≤ 9` 자동 검증 + 하단 `직접 입력`으로 `1×5`~`9×1` 특수 비율 지원).

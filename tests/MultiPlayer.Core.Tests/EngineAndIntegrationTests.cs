@@ -3,6 +3,7 @@ using MultiPlayer.Core.Layout;
 using MultiPlayer.Core.Models;
 using MultiPlayer.Core.Services;
 using MultiPlayer.Engine.Mpv;
+using MultiPlayer.Engine.SystemIntegration;
 using MultiPlayer.Engine.YouTube;
 using Xunit;
 
@@ -189,5 +190,18 @@ public sealed class EngineAndAudioFilterTests
         Assert.Equal("https://example.com/hls/video/index.m3u8", extraction.VideoStreamUrl);
         Assert.Equal("https://example.com/hls/audio/index.m3u8", extraction.AudioStreamUrl);
         Assert.Equal("TestAgent/1.0", extraction.UserAgent);
+    }
+
+    [Fact]
+    public void FileAssociationService_CoversMajorFormatsAndFormatsOpenCommand()
+    {
+        Assert.Contains(".mkv", FileAssociationService.SupportedVideoExtensions);
+        Assert.Contains(".mp4", FileAssociationService.SupportedVideoExtensions);
+        Assert.Contains(".webm", FileAssociationService.SupportedVideoExtensions);
+        Assert.Contains(".flac", FileAssociationService.SupportedAudioExtensions);
+
+        string cmd = FileAssociationService.BuildOpenCommand(@"C:\Apps\MultiPlayer\MultiPlayer.App.exe");
+        Assert.Equal("\"C:\\Apps\\MultiPlayer\\MultiPlayer.App.exe\" \"%1\"", cmd);
+        Assert.Equal(@"C:\Apps\MultiPlayer\MultiPlayer.App.exe", FileAssociationService.ExtractExecutableFromCommand(cmd));
     }
 }

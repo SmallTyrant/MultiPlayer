@@ -78,6 +78,39 @@
                 <ComboBoxItem Tag="ko-KR" Content="한국어 (기본)" />
                 <ComboBoxItem Tag="en-US" Content="English" />
             </ComboBox>
+
+            <MenuFlyoutSeparator />
+            <TextBlock Text="동영상 파일 확장자 연결 &amp; 기본 프로그램" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
+
+            <TextBlock
+                x:Name="AssociationStatusText"
+                FontSize="12"
+                Foreground="#C8FFFFFF"
+                TextWrapping="Wrap" />
+
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button
+                    x:Name="RegisterAssocButton"
+                    Content="확장자 연결 등록"
+                    CornerRadius="8"
+                    Click="RegisterAssocButton_Click" />
+                <Button
+                    x:Name="OpenDefaultAppsButton"
+                    Content="Windows 기본 앱 설정 열기"
+                    CornerRadius="8"
+                    Click="OpenDefaultAppsButton_Click" />
+                <Button
+                    x:Name="UnregisterAssocButton"
+                    Content="연결 해제"
+                    CornerRadius="8"
+                    Click="UnregisterAssocButton_Click" />
+            </StackPanel>
+
+            <TextBlock
+                Text="※ 등록 후 탐색기에서 동영상 파일 우클릭 → 'MultiPlayer로 재생' 또는 '연결 프로그램 → 기본 프로그램 변경'에서 MultiPlayer를 선택할 수 있습니다. (관리자 권한 불필요)"
+                FontSize="11"
+                Foreground="#99FFFFFF"
+                TextWrapping="Wrap" />
         </StackPanel>
     </ScrollViewer>
 </ContentDialog>
