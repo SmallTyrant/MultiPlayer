@@ -1,0 +1,110 @@
+# MultiPlayer
+
+Windows용 심플 고화질 동영상 플레이어 (**Single Mode + YouTube Multi-View + Holodex 연동**).  
+`.NET 10 LTS`, **WinUI 3**, **`libmpv` (D3D11 Composition)**, **`yt-dlp`**, **WebView2** 기반으로 제작되었습니다.
+
+---
+
+## 주요 기능
+
+### 1. 고화질 단일 동영상 플레이어 (Single Mode)
+- **광범위한 포맷 & 무손실 재생:** `libmpv` (FFmpeg 기반)로 H.264, HEVC, AV1, VP9, ProRes, FFV1, MKV/MP4/MOV/AVI/WebM/TS 및 FLAC, ALAC, WAV/PCM, DSD, TrueHD, DTS-HD MA, Opus 지원
+- **D3D11 Composition 렌더링:** `vo=gpu-next` + `d3d11-output-mode=composition`을 WinUI 3 `SwapChainPanel`에 직접 바인딩하여 Airspace 충돌 없이 Acrylic 플로팅 컨트롤(OSC)과 오버레이 합성
+- **하드웨어 가속 & HDR:** D3D11VA / NVDEC / 자동 / 소프트웨어 전환, `Spline36` / `EWA Lanczos` 스케일러, HDR 자동 톤매핑 및 패스스루
+- **재생 편의 기능:** 파일/폴더/자막 드래그&드롭, 재생목록 자동 연속 재생, 구간 탐색, 프레임 이동(`.` / `,`), 배속(`0.25x~4.0x`, 피치 보정), A-B 구간 반복(`L`), 회전/좌우 반전/비율, 무손실 PNG 스크린샷(`S`), 마지막 위치 이어보기, 항상 위, 재생 통계 HUD(`Tab` / `Ctrl+J`)
+
+### 2. 우클릭 그리드 피커 & 멀티뷰 (최대 9분할)
+- **구글 시트형 4×4 그리드 피커:** 우클릭 메뉴의 `화면 분할 ▸`에 마우스를 올리면 우측 서브 팝업으로 4×4 매트릭스가 표시됩니다(`열 × 행 ≤ 9` 자동 검증 + 하단 `직접 입력`으로 `1×5`~`9×1` 특수 비율 지원).
+- **끊김 없는 연속 전환:** 단일 재생 중 `2×2`·`3×1`·`3×3`으로 분할해도 기존 1번 셀 영상이 중단 없이 이어지며, `1×1` 선택 또는 1개 셀만 남으면 단일 모드로 자동 복귀합니다.
+- **드래그&드롭 위치 변경 & 리사이즈:** 멀티뷰 셀을 다른 셀로 드래그해 재생 끊김 없이 위치를 교체할 수 있으며, 셀 경계선 스플리터로 크기 비율을 미세 조정할 수 있습니다.
+- **셀 단위 제어:** 호버 시 상단 미니 툴바(URL/파일/홀로덱스, 개별 볼륨 0~200%, Mute, Solo, 100% 단독 확대/복귀, 닫기) 및 포커스 셀 액센트 테두리 제공.
+
+### 3. YouTube 하이브리드 엔진 & 실시간 채팅 패널
+- **4종 `IMediaPane` 아키텍처:** `LocalMpvPane`, `YtDlpMpvPane`, `WebView2EmbedPane`, `EmptySlotPane`
+- **병목 제어 & 장애 격리:** `yt-dlp` 동시 추출 큐(최대 3개)로 HTTP 429 방지, 분할 수 기반 적응형 해상도 상한(1칸=원본/4K, 2~4칸=1080p, 5~6칸=720p, 7~9칸=480p), 봇 체크/멤버십 제한/추출 실패 시 해당 셀만 공식 `WebView2` 임베드로 자동 전환(`Web` 배지 표시)
+- **오른쪽 도킹 YouTube 채팅/댓글 패널 (`C`):** 영상 우측에서 실시간 채팅과 일반 영상 댓글 탭을 전환할 수 있으며, 영구 WebView2 프로필을 통한 **Google 로그인 세션 유지**를 지원합니다. 멀티뷰에서는 포커스한 셀의 채팅창으로 자동 동기화됩니다.
+
+### 4. Holodex 연동 (API v2 + 웹 모드 하이브리드)
+- **시작 화면 연동:** 앱 실행 시 Holodex 화면이 자동으로 열리며, 방송을 클릭하면 `libmpv` 플레이어에서 즉시 재생됩니다.
+- **빈 스플릿 셀 3버튼 (`홀로덱스` / `유튜브 링크` / `로컬`):** 예를 들어 `3×3` 분할 후 5번 셀에서 `홀로덱스`를 누르면 `셀 #5 방송 선택 — Holodex` 새 창이 열리고, 방송을 선택하면 정확히 5번 셀에 재생됩니다.
+- **API 키 선택 지원:** [Holodex API v2](https://docs.holodex.net/)의 `X-APIKEY`를 입력하면 네이티브 카드 그리드(**API 모드**)로 동작하며, 키 없이도 **웹 모드(`holodex.net`)**로 즉시 클릭 재생이 가능합니다.
+
+### 5. 오디오 믹싱 & 프리셋
+- **WASAPI 자동 전환:** 단일 모드에서는 WASAPI Exclusive(비트퍼펙트) 또는 Shared 선택 가능하며, 멀티뷰(2~9분할) 전환 시 장치 충돌 방지를 위해 자동으로 **WASAPI Shared (`Shared Mix`)**로 전환됩니다.
+- **동시 음성 출력 보정:** `lavfi` **Soft Limiter**(`alimiter`) + 완만한 멀티뷰 자동 게인 보정 + 셀별 볼륨(0~200%)/Mute/Solo + 2분할 좌/우 스테레오 패닝 지원.
+- **멀티뷰 프리셋:** 현재 그리드 비율, 셀별 URL/로컬 경로, 볼륨/Mute/Solo 상태를 JSON으로 저장·복원합니다.
+
+---
+
+## 단축키
+
+| 단축키 | 동작 |
+|---|---|
+| `Space` / `Shift+Space` | 포커스 셀 재생·일시정지 / 전체 셀 재생·일시정지 |
+| `←` / `→` (`Shift` 함께) | 구간 탐색 (기본 5초 / 크게 30초) |
+| `.` / `,` | 다음 프레임 / 이전 프레임 이동 |
+| `↑` / `↓` | 포커스 셀 볼륨 조절 (0~200%) |
+| `M` | 포커스 셀 음소거 토글 |
+| `F` / `Alt+Enter` / 더블클릭 | 전체화면 토글 |
+| `Ctrl+O` / `Ctrl+U` / `Ctrl+H` | 로컬 파일 열기 / YouTube URL 열기 / Holodex 방송 선택 |
+| `1` ~ `9` | 멀티뷰 셀 포커스 이동 (채팅창 자동 동기화) |
+| `C` | 오른쪽 YouTube 채팅/댓글 패널 토글 |
+| `Tab` / `Ctrl+J` | 재생 통계 오버레이 토글 |
+| `L` | A-B 구간 반복 설정·해제 |
+| `S` | 무손실 PNG 스크린샷 저장 |
+| `[` / `]` | 재생 속도 감소 / 증가 (`0.25x ~ 4.0x`) |
+
+---
+
+## 프로젝트 구조
+
+```text
+multi/
+├── MultiPlayer.sln
+├── Directory.Build.props
+├── scripts/
+│   └── fetch-third-party.ps1        # libmpv-2.dll, yt-dlp.exe 다운로드 스크립트
+├── third_party/
+│   └── versions.json                # 고정 버전 매니페스트
+├── src/
+│   ├── MultiPlayer.Core/            # 도메인 모델, IMediaPane, LayoutGridModel, 오디오 정책, Holodex API v2, JSON 저장소, i18n
+│   ├── MultiPlayer.Engine/          # libmpv P/Invoke 래퍼, lavfi 오디오 필터, yt-dlp 동시 추출 큐
+│   └── MultiPlayer.App/             # WinUI 3 앱, 4종 패인, OSC, 그리드 피커, 멀티뷰 호스트, 채팅/Holodex 패널
+└── tests/
+    └── MultiPlayer.Core.Tests/      # xUnit 단위·통합 테스트
+```
+
+---
+
+## 요구 사항 및 빌드 방법
+
+### 사전 준비
+- **OS:** Windows 10 (19041 이상) / Windows 11 (x64)
+- **SDK:** [.NET 10 LTS SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+- **런타임:** Microsoft Edge WebView2 Runtime (Windows 11 기본 내장)
+
+### 1. 서드파티 네이티브 바이너리 준비
+`libmpv-2.dll`과 `yt-dlp.exe`는 저장소에 포함되지 않습니다. 아래 스크립트를 실행해 [third_party/versions.json](third_party/versions.json)에 고정된 버전을 내려받으세요.
+
+```powershell
+pwsh -ExecutionPolicy Bypass -File .\scripts\fetch-third-party.ps1
+```
+
+### 2. 빌드 및 테스트
+
+```powershell
+dotnet restore MultiPlayer.sln -p:Platform=x64
+dotnet build MultiPlayer.sln -c Release -p:Platform=x64
+dotnet test tests\MultiPlayer.Core.Tests\MultiPlayer.Core.Tests.csproj -p:Platform=x64
+```
+
+빌드된 실행 파일은 다음 경로에 생성됩니다:
+`src\MultiPlayer.App\bin\x64\Release\net10.0-windows10.0.22621.0\win-x64\MultiPlayer.App.exe`
+
+---
+
+## 라이선스 및 고지 사항
+
+- 본 프로젝트는 **GNU General Public License v3.0 ([LICENSE](LICENSE))** 하에 배포됩니다.
+- 서드파티 구성 요소의 라이선스 상세 정보는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 참고하세요.
+- **면책 고지:** 본 소프트웨어는 범용 미디어 재생 및 웹 임베드 뷰어 도구입니다. 사용자는 YouTube, Holodex 등 외부 서비스의 이용약관(ToS)과 관련 저작권법을 준수할 책임이 있으며, 필요 시 설정에서 **공식 WebView2 임베드 기본 모드**를 활성화할 수 있습니다.

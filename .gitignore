@@ -1,0 +1,12 @@
+# Build outputs
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.log
+
+# Third-party native binaries (do NOT commit GPL/large binaries to GitHub; run scripts/fetch-third-party.ps1)
+third_party/bin/
+third_party/*.7z
+third_party/*.zip

@@ -1,0 +1,2109 @@
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using MultiPlayer.App.Controls;
+using MultiPlayer.App.Interop;
+using MultiPlayer.App.Panes;
+using MultiPlayer.Core.Abstractions;
+using MultiPlayer.Core.Layout;
+using MultiPlayer.Core.Models;
+using MultiPlayer.Core.Services;
+using MultiPlayer.Engine.YouTube;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+using Windows.System;
+using Windows.UI.Core;
+using WinRT.Interop;
+
+namespace MultiPlayer.App.Views;
+
+public sealed partial class MainWindow : Window
+{
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mkv", ".mp4", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".flv", ".wmv", ".m4v", ".mpg", ".mpeg",
+        ".flac", ".alac", ".wav", ".dsf", ".dff", ".opus", ".aac", ".mp3", ".ogg", ".m4a"
+    };
+
+    private static readonly HashSet<string> SubtitleExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup", ".pgs"
+    };
+
+    private static readonly double[] SpeedSteps = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+
+    private readonly IAppLogger _logger;
+    private readonly ILocalizationService _localization;
+    private readonly JsonSettingsStore _settingsStore;
+    private readonly ResumeHistoryStore _resumeStore;
+    private readonly AudioMixerPolicy _audioPolicy = new();
+    private readonly YtDlpService _ytDlpService;
+    private readonly MediaPaneFactory _paneFactory;
+
+    private readonly DispatcherTimer _oscHideTimer;
+    private readonly DispatcherTimer _statsTimer;
+    private readonly DispatcherTimer _toastTimer;
+    private readonly DispatcherTimer _resumeSaveTimer;
+
+    private readonly List<string> _playlist = [];
+    private int _playlistIndex = -1;
+
+    private AppSettings _settings = new();
+    private List<MultiViewPreset> _presets = [];
+    private readonly List<HolodexPickerWindow> _openHolodexWindows = [];
+    private LayoutGridModel _layout = null!;
+    private MultiViewHostControl? _multiViewHost;
+    private bool _startupHolodexActive;
+    private VideoTransformOptions _transform = new();
+    private TimeSpan _audioDelay = TimeSpan.Zero;
+    private bool _cursorHidden;
+    private bool _isPointerOverOsc;
+    private bool _isChatPanelVisible;
+    private bool _userManuallyHidChat;
+    private double _chatPanelWidth = 380;
+    private bool _isDraggingChatSplitter;
+    private double _chatDragStartX;
+    private double _chatDragStartWidth;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _logger = App.Logger;
+        _localization = new EmbeddedLocalizationService("ko-KR");
+        _settingsStore = new JsonSettingsStore(App.DataDirectory);
+        _resumeStore = new ResumeHistoryStore(App.DataDirectory);
+        _ytDlpService = new YtDlpService(_logger, maxConcurrentExtractions: 3);
+        _paneFactory = new MediaPaneFactory(
+            DispatcherQueue,
+            _logger,
+            _localization,
+            _ytDlpService,
+            () => _layout?.TotalCells ?? 1,
+            _audioPolicy);
+
+        WindowHelper.ConfigureFramelessWindow(this);
+        SetTitleBar(TopTitleBar);
+
+        _oscHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.6) };
+        _oscHideTimer.Tick += (_, _) => HideChrome();
+
+        _statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _statsTimer.Tick += async (_, _) => await RefreshStatsAsync();
+
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.8) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            _toastTimer.Stop();
+            ToastBanner.Opacity = 0;
+        };
+
+        _resumeSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _resumeSaveTimer.Tick += async (_, _) => await SaveCurrentResumePositionAsync();
+
+        OscBar.PointerEntered += (_, _) => { _isPointerOverOsc = true; ShowChrome(); };
+        OscBar.PointerExited += (_, _) => { _isPointerOverOsc = false; ResetOscHideTimer(); };
+        WireOscEvents();
+        ChatPanel.CloseRequested += (_, _) => SetChatPanelVisibility(false, userInitiated: true);
+        WireStartupHolodexEvents();
+
+        Closed += OnWindowClosed;
+
+        InitializeInitialPane();
+        _ = LoadSettingsAsync();
+    }
+
+    private void WireStartupHolodexEvents()
+    {
+        StartupHolodexView.VideoSelected += async (_, video) =>
+        {
+            HideStartupHolodex();
+            var pref = _settings.PreferOfficialEmbedDefault
+                ? YouTubeEnginePreference.ForceWebView2
+                : YouTubeEnginePreference.AutoYtDlpFirst;
+            await OpenYouTubeUrlInCellAsync(0, video.YouTubeUrl, pref, video.Title);
+        };
+        StartupHolodexView.ApiKeyChanged += async (_, key) =>
+        {
+            _settings.HolodexApiKey = key;
+            await _settingsStore.SaveSettingsAsync(_settings);
+        };
+        StartupHolodexView.OpenSplitPickerRequested += (_, anchor) =>
+        {
+            var picker = new GridPickerControl();
+            picker.InitializeState(_layout.Columns, _layout.Rows, _localization.CurrentCulture.StartsWith("ko"));
+            var flyout = new Flyout { Content = picker, Placement = FlyoutPlacementMode.BottomEdgeAlignedRight };
+            picker.DimensionsSelected += async (_, dims) =>
+            {
+                flyout.Hide();
+                await ApplyGridDimensionsAsync(dims.Columns, dims.Rows);
+            };
+            flyout.ShowAt(anchor);
+        };
+        StartupHolodexView.OpenYouTubeUrlRequested += async (_, _) =>
+        {
+            await OpenYouTubePromptForCellAsync(0);
+        };
+        StartupHolodexView.OpenLocalFileRequested += async (_, _) =>
+        {
+            await PickAndOpenLocalFileAsync(0);
+        };
+    }
+
+    private void ShowStartupHolodex()
+    {
+        _startupHolodexActive = true;
+        StartupHolodexView.Visibility = Visibility.Visible;
+        OscBar.Visibility = Visibility.Collapsed;
+    }
+
+    private void HideStartupHolodex()
+    {
+        if (!_startupHolodexActive && StartupHolodexView.Visibility == Visibility.Collapsed)
+            return;
+
+        _startupHolodexActive = false;
+        StartupHolodexView.Visibility = Visibility.Collapsed;
+        OscBar.Visibility = Visibility.Visible;
+    }
+
+    private IMediaPane FocusedPane => _layout.FocusedCell.Pane;
+
+    private void InitializeInitialPane()
+    {
+        var initialEmpty = CreateEmptySlotPane(0);
+        _layout = new LayoutGridModel(initialEmpty);
+        RenderCurrentStage();
+        ShowChrome();
+    }
+
+    private async Task LoadSettingsAsync()
+    {
+        _settings = await _settingsStore.LoadSettingsAsync();
+        _presets = await _settingsStore.LoadPresetsAsync();
+        _localization.SetCulture(_settings.Language);
+        _audioPolicy.PreferredSingleModeOutput = _settings.SingleModeAudioOutput;
+        _audioPolicy.EnableSoftLimiter = _settings.EnableSoftLimiter;
+        _audioPolicy.EnableAutoGainInMultiView = _settings.EnableAutoGainInMultiView;
+        _audioPolicy.EnableTwoPaneStereoPan = _settings.EnableTwoPaneStereoPan;
+        WindowHelper.SetAlwaysOnTop(this, _settings.AlwaysOnTop);
+        UpdateAudioBadges();
+
+        // On initial startup in Single Mode with no loaded media, open the Holodex screen automatically.
+        if (_settings.HolodexShowOnStartup &&
+            _layout.Mode == ViewMode.Single &&
+            _layout.Cells[0].Pane.Kind == PaneKind.EmptySlot)
+        {
+            ShowStartupHolodex();
+            await StartupHolodexView.InitializeAsync(
+                _settings.HolodexApiKey,
+                _settings.HolodexPreferredOrg,
+                "Holodex — 방송 선택",
+                showQuickMediaButtons: true);
+        }
+    }
+
+    public async Task OpenInitialFileAsync(string path)
+    {
+        HideStartupHolodex();
+        await OpenLocalFileInCellAsync(0, path);
+    }
+
+    private EmptySlotPane CreateEmptySlotPane(int cellIndexHint = -1)
+    {
+        var pane = _paneFactory.CreateEmptySlot();
+        pane.HolodexRequested += (_, _) =>
+        {
+            int targetIdx = FindCellIndex(pane);
+            if (targetIdx < 0) targetIdx = cellIndexHint >= 0 ? cellIndexHint : _layout.FocusedCellIndex;
+            OpenHolodexPickerWindowForCell(targetIdx);
+        };
+        pane.YouTubeRequested += async (_, _) =>
+        {
+            int targetIdx = FindCellIndex(pane);
+            if (targetIdx < 0) targetIdx = cellIndexHint >= 0 ? cellIndexHint : _layout.FocusedCellIndex;
+            await OpenYouTubePromptForCellAsync(targetIdx);
+        };
+        pane.LocalFileRequested += async (_, _) =>
+        {
+            int targetIdx = FindCellIndex(pane);
+            if (targetIdx < 0) targetIdx = cellIndexHint >= 0 ? cellIndexHint : _layout.FocusedCellIndex;
+            await PickAndOpenLocalFileAsync(targetIdx);
+        };
+        return pane;
+    }
+
+    private void OpenHolodexPickerWindowForCell(int targetCellIndex)
+    {
+        if (targetCellIndex < 0 || targetCellIndex >= _layout.Cells.Count)
+            return;
+
+        // Reuse existing picker window if one is already open for this exact cell.
+        var existing = _openHolodexWindows.FirstOrDefault(w => w.TargetCellIndex == targetCellIndex);
+        if (existing is not null)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var pickerWin = new HolodexPickerWindow(targetCellIndex, _settings.HolodexApiKey, _settings.HolodexPreferredOrg);
+        pickerWin.StreamPicked += (_, picked) =>
+        {
+            DispatcherQueue.TryEnqueue(async () =>
+            {
+                if (picked.CellIndex < 0 || picked.CellIndex >= _layout.Cells.Count)
+                    return;
+
+                HideStartupHolodex();
+                _layout.SetFocus(picked.CellIndex);
+                var pref = _settings.PreferOfficialEmbedDefault
+                    ? YouTubeEnginePreference.ForceWebView2
+                    : YouTubeEnginePreference.AutoYtDlpFirst;
+                await OpenYouTubeUrlInCellAsync(picked.CellIndex, picked.Video.YouTubeUrl, pref, picked.Video.Title);
+            });
+        };
+        pickerWin.ApiKeyUpdated += async (_, key) =>
+        {
+            _settings.HolodexApiKey = key;
+            StartupHolodexView.UpdateApiKey(key);
+            await _settingsStore.SaveSettingsAsync(_settings);
+        };
+        pickerWin.Closed += (_, _) => _openHolodexWindows.Remove(pickerWin);
+
+        _openHolodexWindows.Add(pickerWin);
+        pickerWin.Activate();
+    }
+
+    private int FindCellIndex(IMediaPane pane)
+    {
+        for (int i = 0; i < _layout.Cells.Count; i++)
+        {
+            if (ReferenceEquals(_layout.Cells[i].Pane, pane))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private LocalMpvPane CreateLocalMpvPane()
+    {
+        var pane = _paneFactory.CreateLocalMpv();
+        AttachPaneEvents(pane);
+        return pane;
+    }
+
+    private YtDlpMpvPane CreateYtDlpMpvPane()
+    {
+        var pane = _paneFactory.CreateYtDlpMpv();
+        AttachPaneEvents(pane);
+        pane.AutoFallbackToWebRequested += async (sender, reason) =>
+        {
+            if (sender is YtDlpMpvPane ytPane && ytPane.Source is not null)
+            {
+                await FallbackPaneToWebViewAsync(ytPane, reason);
+            }
+        };
+        pane.FallbackToWebRequested += async (sender, _) =>
+        {
+            if (sender is YtDlpMpvPane ytPane && ytPane.Source is not null)
+            {
+                await FallbackPaneToWebViewAsync(ytPane, "수동 WebView2 전환");
+            }
+        };
+        return pane;
+    }
+
+    private WebView2EmbedPane CreateWebView2Pane()
+    {
+        var pane = _paneFactory.CreateWebView2Embed();
+        AttachPaneEvents(pane);
+        return pane;
+    }
+
+    private void AttachPaneEvents(IMediaPane pane)
+    {
+        pane.PositionChanged += OnPanePositionChanged;
+        pane.DurationChanged += OnPaneDurationChanged;
+        pane.StateChanged += OnPaneStateChanged;
+        pane.ErrorOccurred += OnPaneErrorOccurred;
+        pane.EndOfFileReached += OnPaneEndOfFileReached;
+    }
+
+    private void DetachPaneEvents(IMediaPane pane)
+    {
+        pane.PositionChanged -= OnPanePositionChanged;
+        pane.DurationChanged -= OnPaneDurationChanged;
+        pane.StateChanged -= OnPaneStateChanged;
+        pane.ErrorOccurred -= OnPaneErrorOccurred;
+        pane.EndOfFileReached -= OnPaneEndOfFileReached;
+    }
+
+    private void RenderCurrentStage()
+    {
+        if (_layout.Mode == ViewMode.Single)
+        {
+            // Single Mode: do NOT load MultiViewHostControl or any grid chrome.
+            _multiViewHost?.DetachAllPanes();
+            _multiViewHost = null;
+            StageContainer.Children.Clear();
+
+            if (_layout.Cells[0].Pane is IMediaPaneViewHost host)
+            {
+                MultiViewHostControl.DetachFromCurrentParent(host.RootElement);
+                StageContainer.Children.Add(host.RootElement);
+            }
+        }
+        else
+        {
+            if (_multiViewHost is null)
+            {
+                StageContainer.Children.Clear();
+                _multiViewHost = CreateMultiViewHost();
+                StageContainer.Children.Add(_multiViewHost);
+            }
+
+            _multiViewHost.RenderLayout(_layout);
+            _multiViewHost.RefreshCellStates(_layout);
+        }
+
+        UpdateWindowTitle();
+        UpdateOscFromFocusedPane();
+        UpdateAudioBadges();
+    }
+
+    private MultiViewHostControl CreateMultiViewHost()
+    {
+        var host = new MultiViewHostControl();
+        host.CellFocused += (_, idx) =>
+        {
+            _layout.SetFocus(idx);
+            host.RefreshCellStates(_layout);
+            UpdateOscFromFocusedPane();
+            UpdateWindowTitle();
+            _ = SyncChatPanelWithFocusedPaneAsync(autoOpenIfYouTube: false);
+        };
+        host.CellRightTapped += (_, args) =>
+        {
+            ShowChrome();
+            ShowMultiViewCellContextMenu(args.CellIndex, args.Anchor, args.Position);
+        };
+        host.CellOpenHolodexRequested += (_, idx) => OpenHolodexPickerWindowForCell(idx);
+        host.CellOpenYouTubeRequested += async (_, idx) => await OpenYouTubePromptForCellAsync(idx);
+        host.CellOpenLocalRequested += async (_, idx) => await PickAndOpenLocalFileAsync(idx);
+        host.CellSwapRequested += async (_, pair) => await SwapMultiViewCellsAsync(pair.FromIndex, pair.ToIndex);
+        host.CellVolumeChanged += async (_, args) => await SetCellVolumeAsync(args.CellIndex, args.VolumePercent);
+        host.CellMuteToggled += async (_, idx) => await ToggleCellMuteAsync(idx);
+        host.CellSoloToggled += async (_, idx) => await ToggleCellSoloAsync(idx);
+        host.CellZoomToggled += (_, idx) => ToggleCellMaximize(idx);
+        host.CellCloseRequested += async (_, idx) => await CloseCellAsync(idx, compactGrid: true);
+        host.TrackWeightsChanged += (_, weights) => _layout.SetTrackWeights(weights.ColumnWeights, weights.RowWeights);
+        return host;
+    }
+
+    private async Task SwapMultiViewCellsAsync(int fromIndex, int toIndex)
+    {
+        if (!_layout.SwapCells(fromIndex, toIndex)) return;
+
+        RenderCurrentStage();
+        await ApplyAudioPolicyToAllPanesAsync();
+        await SyncChatPanelWithFocusedPaneAsync(autoOpenIfYouTube: false);
+        ShowToast($"셀 #{fromIndex + 1} ↔ 셀 #{toIndex + 1} 위치 변경됨");
+    }
+
+    private async Task ApplyGridDimensionsAsync(int columns, int rows)
+    {
+        if (!LayoutGridModel.IsValidDimensions(columns, rows))
+        {
+            ShowToast(_localization.Get("GridMaxExceeded"));
+            return;
+        }
+
+        if (columns * rows > 1)
+        {
+            HideStartupHolodex();
+        }
+
+        var transition = _layout.ApplyDimensions(columns, rows, () => CreateEmptySlotPane());
+
+        foreach (var removed in transition.RemovedPanes)
+        {
+            DetachPaneEvents(removed);
+            await removed.DisposeAsync();
+        }
+
+        RenderCurrentStage();
+        await ApplyAudioPolicyToAllPanesAsync();
+
+        if (transition.AudioModeSwitchedToShared)
+        {
+            ShowToast(_localization.Get("ToastSharedMixSwitched"));
+        }
+        else
+        {
+            ShowToast(LayoutGridModel.FormatDimensionLabel(columns, rows, _localization.CurrentCulture.StartsWith("ko")));
+        }
+    }
+
+    private async Task ClearCellAsync(int cellIndex)
+    {
+        var result = _layout.ClearCell(cellIndex, () => CreateEmptySlotPane(cellIndex));
+        foreach (var removed in result.RemovedPanes)
+        {
+            DetachPaneEvents(removed);
+            await removed.DisposeAsync();
+        }
+
+        RenderCurrentStage();
+        await ApplyAudioPolicyToAllPanesAsync();
+    }
+
+    private async Task CloseCellAsync(int cellIndex, bool compactGrid)
+    {
+        var result = _layout.CloseCell(cellIndex, compactGrid, () => CreateEmptySlotPane());
+        foreach (var removed in result.RemovedPanes)
+        {
+            DetachPaneEvents(removed);
+            await removed.DisposeAsync();
+        }
+
+        RenderCurrentStage();
+        await ApplyAudioPolicyToAllPanesAsync();
+    }
+
+    private async Task ReturnToSingleModeAsync(int keepCellIndex)
+    {
+        var result = _layout.ReturnToSingleMode(keepCellIndex);
+        foreach (var removed in result.RemovedPanes)
+        {
+            DetachPaneEvents(removed);
+            await removed.DisposeAsync();
+        }
+
+        RenderCurrentStage();
+        await ApplyAudioPolicyToAllPanesAsync();
+        ShowToast("단일 모드로 복귀했습니다.");
+    }
+
+    private void ToggleCellMaximize(int cellIndex)
+    {
+        bool maximized = _layout.ToggleMaximizeCell(cellIndex);
+        RenderCurrentStage();
+        ShowToast(maximized ? $"셀 #{cellIndex + 1} 단독 확대 (다시 클릭하여 복귀)" : "멀티뷰 그리드로 복귀");
+    }
+
+    private async Task OpenYouTubePromptForCellAsync(int cellIndex)
+    {
+        var dialog = new YouTubeUrlDialog(_settings.PreferOfficialEmbedDefault)
+        {
+            XamlRoot = RootGrid.XamlRoot
+        };
+
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return;
+
+        string url = dialog.EnteredUrl;
+        if (string.IsNullOrWhiteSpace(url)) return;
+
+        await OpenYouTubeUrlInCellAsync(cellIndex, url, dialog.SelectedEnginePreference);
+    }
+
+    private async Task OpenYouTubeUrlInCellAsync(
+        int cellIndex,
+        string url,
+        YouTubeEnginePreference preference,
+        string? displayTitle = null)
+    {
+        if (cellIndex < 0 || cellIndex >= _layout.Cells.Count) return;
+
+        HideStartupHolodex();
+        var source = new MediaSource(MediaSourceKind.YouTubeUrl, url, displayTitle, preference);
+        bool forceWeb = preference == YouTubeEnginePreference.ForceWebView2;
+
+        IMediaPane newPane = forceWeb ? CreateWebView2Pane() : CreateYtDlpMpvPane();
+        var oldPane = _layout.ReplaceCellPane(cellIndex, newPane);
+        var preservedAudio = oldPane.AudioState;
+        DetachPaneEvents(oldPane);
+        await oldPane.DisposeAsync();
+
+        ApplyPreservedAudioFlags(newPane, preservedAudio);
+        RenderCurrentStage();
+
+        var quality = new VideoQualityOptions(
+            _settings.HwDecodeMode,
+            _settings.ScalerPreset,
+            _settings.HdrOutputMode,
+            _settings.ManualYouTubeQualityOverride);
+
+        TimeSpan? resumeAt = _settings.ResumePlayback
+            ? await _resumeStore.GetResumePositionAsync(source)
+            : null;
+
+        await ApplyAudioPolicyToAllPanesAsync();
+        await newPane.LoadAsync(source, new MediaLoadOptions(resumeAt, quality, AutoPlay: true));
+        _resumeSaveTimer.Start();
+        UpdateWindowTitle();
+        _multiViewHost?.RefreshCellStates(_layout);
+
+        if (cellIndex == _layout.FocusedCellIndex)
+        {
+            await SyncChatPanelWithFocusedPaneAsync(autoOpenIfYouTube: !_userManuallyHidChat);
+        }
+    }
+
+    private Task FallbackPaneToWebViewAsync(IMediaPane failedPane, string reason)
+    {
+        var tcs = new TaskCompletionSource();
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            try
+            {
+                int cellIndex = FindCellIndex(failedPane);
+                if (cellIndex < 0 || failedPane.Source is null)
+                {
+                    tcs.TrySetResult();
+                    return;
+                }
+
+                _logger.Warn("YouTubeFallback", $"Cell #{cellIndex + 1} switching to WebView2 embed: {reason}");
+                var webPane = CreateWebView2Pane();
+                var preservedAudio = failedPane.AudioState;
+                var source = failedPane.Source with { YouTubePreference = YouTubeEnginePreference.ForceWebView2 };
+
+                _layout.ReplaceCellPane(cellIndex, webPane);
+                DetachPaneEvents(failedPane);
+                await failedPane.DisposeAsync();
+
+                ApplyPreservedAudioFlags(webPane, preservedAudio);
+                RenderCurrentStage();
+                await ApplyAudioPolicyToAllPanesAsync();
+                await webPane.LoadAsync(source);
+                ShowToast($"셀 #{cellIndex + 1}: 공식 WebView2 임베드로 자동 전환되었습니다 (Web)");
+                tcs.TrySetResult();
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("YouTubeFallback", "Fallback to WebView2 failed", ex);
+                tcs.TrySetResult();
+            }
+        });
+
+        return tcs.Task;
+    }
+
+    private static void ApplyPreservedAudioFlags(IMediaPane pane, AudioPaneState state)
+    {
+        if (pane is LocalMpvPane mpv)
+        {
+            mpv.UpdateLocalAudioFlags(state.VolumePercent, state.IsMuted, state.IsSolo, state.StereoPan);
+        }
+        else if (pane is WebView2EmbedPane web)
+        {
+            web.UpdateLocalAudioFlags(state.VolumePercent, state.IsMuted, state.IsSolo, state.StereoPan);
+        }
+    }
+
+    private async Task OpenLocalFileInCellAsync(int cellIndex, string filePath)
+    {
+        if (!File.Exists(filePath))
+        {
+            ShowToast($"파일을 찾을 수 없습니다: {filePath}");
+            return;
+        }
+
+        HideStartupHolodex();
+
+        if (SubtitleExtensions.Contains(Path.GetExtension(filePath)))
+        {
+            await _layout.Cells[cellIndex].Pane.AddExternalSubtitleAsync(filePath);
+            ShowToast($"외부 자막 추가됨: {Path.GetFileName(filePath)}");
+            return;
+        }
+
+        var source = new MediaSource(MediaSourceKind.LocalFile, filePath);
+        TimeSpan? resumeAt = _settings.ResumePlayback
+            ? await _resumeStore.GetResumePositionAsync(source)
+            : null;
+
+        IMediaPane current = _layout.Cells[cellIndex].Pane;
+        LocalMpvPane mpvPane;
+        if (current is LocalMpvPane existing && existing.Kind == PaneKind.LocalMpv)
+        {
+            mpvPane = existing;
+        }
+        else
+        {
+            mpvPane = CreateLocalMpvPane();
+            var old = _layout.ReplaceCellPane(cellIndex, mpvPane);
+            DetachPaneEvents(old);
+            await old.DisposeAsync();
+            RenderCurrentStage();
+        }
+
+        var quality = new VideoQualityOptions(
+            _settings.HwDecodeMode,
+            _settings.ScalerPreset,
+            _settings.HdrOutputMode,
+            _settings.ManualYouTubeQualityOverride);
+
+        await mpvPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
+        await mpvPane.LoadAsync(source, new MediaLoadOptions(resumeAt, quality, AutoPlay: true));
+        await ApplyAudioPolicyToAllPanesAsync();
+
+        if (_layout.Mode == ViewMode.Single)
+        {
+            if (!_playlist.Contains(filePath, StringComparer.OrdinalIgnoreCase))
+            {
+                _playlist.Clear();
+                _playlist.Add(filePath);
+                _playlistIndex = 0;
+            }
+            else
+            {
+                _playlistIndex = _playlist.FindIndex(p => string.Equals(p, filePath, StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        _resumeSaveTimer.Start();
+        UpdateWindowTitle();
+        UpdateOscFromFocusedPane();
+        _multiViewHost?.RefreshCellStates(_layout);
+    }
+
+    private async Task PickAndOpenLocalFileAsync(int cellIndex)
+    {
+        var picker = new FileOpenPicker
+        {
+            SuggestedStartLocation = PickerLocationId.VideosLibrary,
+            ViewMode = PickerViewMode.List
+        };
+        picker.FileTypeFilter.Add("*");
+        InitializeWithWindow.Initialize(picker, WindowHelper.GetHwnd(this));
+
+        var files = await picker.PickMultipleFilesAsync();
+        if (files is null || files.Count == 0) return;
+
+        var mediaPaths = files.Select(f => f.Path).Where(p => VideoExtensions.Contains(Path.GetExtension(p))).ToList();
+        if (mediaPaths.Count > 0 && _layout.Mode == ViewMode.Single)
+        {
+            _playlist.Clear();
+            _playlist.AddRange(mediaPaths);
+            _playlistIndex = 0;
+            await OpenLocalFileInCellAsync(cellIndex, mediaPaths[0]);
+        }
+        else
+        {
+            await OpenLocalFileInCellAsync(cellIndex, files[0].Path);
+        }
+    }
+
+    private async Task ApplyAudioPolicyToAllPanesAsync()
+    {
+        var inputs = _layout.Cells
+            .Select(c => (c.Pane.PaneId, c.Pane.AudioState, c.Pane.Kind != PaneKind.EmptySlot))
+            .ToList();
+
+        var directives = _audioPolicy.ComputeDirectives(_layout.TotalCells, inputs);
+        foreach (var cell in _layout.Cells)
+        {
+            if (directives.TryGetValue(cell.Pane.PaneId, out var directive))
+            {
+                await cell.Pane.ApplyAudioDirectiveAsync(directive);
+            }
+        }
+
+        UpdateAudioBadges();
+        _multiViewHost?.RefreshCellStates(_layout);
+    }
+
+    private void UpdateAudioBadges()
+    {
+        var effectiveMode = _audioPolicy.ResolveEffectiveOutputMode(_layout.TotalCells);
+        if (_layout.Mode == ViewMode.MultiView)
+        {
+            string badge = _localization.Get("BadgeSharedMix");
+            OscBar.UpdateAudioModeBadge(badge);
+            TopModeBadgeText.Text = $"{_layout.Columns}×{_layout.Rows} · {badge}";
+            TopModeBadge.Visibility = Visibility.Visible;
+        }
+        else if (effectiveMode == AudioOutputMode.WasapiExclusive)
+        {
+            string badge = _localization.Get("BadgeExclusive");
+            OscBar.UpdateAudioModeBadge(badge);
+            TopModeBadgeText.Text = badge;
+            TopModeBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            OscBar.UpdateAudioModeBadge(null);
+            TopModeBadge.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void UpdateWindowTitle()
+    {
+        var pane = FocusedPane;
+        bool isEmpty = pane.Kind == PaneKind.EmptySlot;
+        string title = isEmpty ? string.Empty : pane.Title;
+
+        if (_layout.Mode == ViewMode.MultiView)
+        {
+            TopTitleText.Text = string.IsNullOrWhiteSpace(title)
+                ? $"[{_layout.Columns}×{_layout.Rows}] 셀 #{_layout.FocusedCellIndex + 1}"
+                : $"[{_layout.Columns}×{_layout.Rows}] 셀 #{_layout.FocusedCellIndex + 1} · {title}";
+            TopTitleText.Visibility = Visibility.Visible;
+            Title = string.IsNullOrWhiteSpace(title)
+                ? $"MultiPlayer ({_layout.Columns}×{_layout.Rows})"
+                : $"MultiPlayer ({_layout.Columns}×{_layout.Rows}) — {title}";
+        }
+        else
+        {
+            // Keep top-left clean in Single Mode (only show Multi-View cell label when split).
+            TopTitleText.Text = string.Empty;
+            TopTitleText.Visibility = Visibility.Collapsed;
+            Title = string.IsNullOrWhiteSpace(title) ? "MultiPlayer" : $"{title} — MultiPlayer";
+        }
+    }
+
+    private void WireOscEvents()
+    {
+        OscBar.PlayPauseRequested += async (_, _) => await FocusedPane.TogglePlayPauseAsync();
+        OscBar.PreviousRequested += async (_, _) => await PlayPlaylistDeltaAsync(-1);
+        OscBar.NextRequested += async (_, _) => await PlayPlaylistDeltaAsync(+1);
+        OscBar.SeekBackwardRequested += async (_, _) => await FocusedPane.SeekAsync(TimeSpan.FromSeconds(-_settings.SeekStepSeconds), SeekMode.Relative);
+        OscBar.SeekForwardRequested += async (_, _) => await FocusedPane.SeekAsync(TimeSpan.FromSeconds(_settings.SeekStepSeconds), SeekMode.Relative);
+        OscBar.SeekRequested += async (_, pos) => await FocusedPane.SeekAsync(pos, SeekMode.Absolute);
+        OscBar.VolumeChangedRequested += async (_, vol) => await SetCellVolumeAsync(_layout.FocusedCellIndex, vol);
+        OscBar.MuteToggleRequested += async (_, _) => await ToggleCellMuteAsync(_layout.FocusedCellIndex);
+        OscBar.SpeedCycleRequested += async (_, _) => await StepSpeedAsync(+1);
+        OscBar.ChatToggleRequested += async (_, _) => await ToggleChatPanelAsync();
+        OscBar.StatsToggleRequested += (_, _) => ToggleStatsOverlay();
+        OscBar.FullscreenToggleRequested += (_, _) => ToggleFullscreen();
+    }
+
+    private async Task SetCellVolumeAsync(int cellIndex, double vol)
+    {
+        double clamped = Math.Clamp(vol, 0, _settings.EnableVolumeBoostUpTo150 ? 200 : 100);
+        if (_layout.Cells[cellIndex].Pane is LocalMpvPane mpv)
+            mpv.UpdateLocalAudioFlags(volume: clamped);
+        else if (_layout.Cells[cellIndex].Pane is WebView2EmbedPane web)
+            web.UpdateLocalAudioFlags(volume: clamped);
+
+        await ApplyAudioPolicyToAllPanesAsync();
+        if (cellIndex == _layout.FocusedCellIndex)
+        {
+            OscBar.UpdateVolume(clamped, FocusedPane.AudioState.IsMuted);
+        }
+    }
+
+    private async Task ToggleCellMuteAsync(int cellIndex)
+    {
+        var pane = _layout.Cells[cellIndex].Pane;
+        bool nextMute = !pane.AudioState.IsMuted;
+        if (pane is LocalMpvPane mpv)
+            mpv.UpdateLocalAudioFlags(isMuted: nextMute);
+        else if (pane is WebView2EmbedPane web)
+            web.UpdateLocalAudioFlags(isMuted: nextMute);
+
+        await ApplyAudioPolicyToAllPanesAsync();
+        if (cellIndex == _layout.FocusedCellIndex)
+        {
+            OscBar.UpdateVolume(pane.AudioState.VolumePercent, nextMute);
+        }
+
+        ShowToast(nextMute ? $"셀 #{cellIndex + 1} 음소거" : $"셀 #{cellIndex + 1} 음소거 해제");
+    }
+
+    private async Task ToggleCellSoloAsync(int cellIndex)
+    {
+        var pane = _layout.Cells[cellIndex].Pane;
+        bool nextSolo = !pane.AudioState.IsSolo;
+        if (pane is LocalMpvPane mpv)
+            mpv.UpdateLocalAudioFlags(isSolo: nextSolo);
+        else if (pane is WebView2EmbedPane web)
+            web.UpdateLocalAudioFlags(isSolo: nextSolo);
+
+        await ApplyAudioPolicyToAllPanesAsync();
+        ShowToast(nextSolo ? $"Solo 활성화: 셀 #{cellIndex + 1}" : $"Solo 해제: 셀 #{cellIndex + 1}");
+    }
+
+    private async Task StepSpeedAsync(int delta)
+    {
+        double current = FocusedPane.PlaybackSpeed;
+        int idx = Array.FindIndex(SpeedSteps, s => Math.Abs(s - current) < 0.05);
+        if (idx < 0) idx = 3;
+        int nextIdx = Math.Clamp(idx + delta, 0, SpeedSteps.Length - 1);
+        double next = SpeedSteps[nextIdx];
+        await FocusedPane.SetSpeedAsync(next);
+        UpdateOscFromFocusedPane();
+        ShowToast($"재생 속도: {next:0.##}x");
+    }
+
+    private async Task CycleAbLoopAsync()
+    {
+        var (a, b) = FocusedPane.AbLoop;
+        if (a is null)
+        {
+            var pos = FocusedPane.Position;
+            await FocusedPane.SetAbLoopAsync(pos, null);
+            ShowToast(_localization.Get("ToastAbLoopSetA", pos.ToString(@"mm\:ss")));
+        }
+        else if (b is null)
+        {
+            var pos = FocusedPane.Position;
+            if (pos > a.Value)
+            {
+                await FocusedPane.SetAbLoopAsync(a, pos);
+                ShowToast(_localization.Get("ToastAbLoopSetB", a.Value.ToString(@"mm\:ss"), pos.ToString(@"mm\:ss")));
+            }
+            else
+            {
+                await FocusedPane.SetAbLoopAsync(null, null);
+                ShowToast(_localization.Get("ToastAbLoopCleared"));
+            }
+        }
+        else
+        {
+            await FocusedPane.SetAbLoopAsync(null, null);
+            ShowToast(_localization.Get("ToastAbLoopCleared"));
+        }
+    }
+
+    private async Task CaptureScreenshotAsync()
+    {
+        try
+        {
+            Directory.CreateDirectory(_settings.ScreenshotDirectory);
+            string fileName = $"MultiPlayer_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png";
+            string fullPath = Path.Combine(_settings.ScreenshotDirectory, fileName);
+            await FocusedPane.CaptureScreenshotAsync(fullPath);
+            ShowToast(_localization.Get("ToastScreenshotSaved", fileName));
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("Screenshot", "Failed to capture screenshot", ex);
+            ShowToast($"스크린샷 실패: {ex.Message}");
+        }
+    }
+
+    private async Task PlayPlaylistDeltaAsync(int delta)
+    {
+        if (_playlist.Count == 0) return;
+        int next = _playlistIndex + delta;
+        if (next < 0 || next >= _playlist.Count) return;
+        _playlistIndex = next;
+        await OpenLocalFileInCellAsync(_layout.FocusedCellIndex, _playlist[_playlistIndex]);
+    }
+
+    private void ToggleStatsOverlay()
+    {
+        if (StatsOverlay.Visibility == Visibility.Visible)
+        {
+            StatsOverlay.Visibility = Visibility.Collapsed;
+            _statsTimer.Stop();
+        }
+        else
+        {
+            StatsOverlay.Visibility = Visibility.Visible;
+            _statsTimer.Start();
+            _ = RefreshStatsAsync();
+        }
+    }
+
+    private async Task RefreshStatsAsync()
+    {
+        if (StatsOverlay.Visibility != Visibility.Visible) return;
+        var stats = await FocusedPane.GetStatsAsync();
+        StatsOverlay.UpdateStats(FocusedPane.Title, stats, _layout.FocusedCellIndex, _layout.TotalCells);
+    }
+
+    private void ToggleFullscreen()
+    {
+        bool isFull = WindowHelper.ToggleFullscreen(this);
+        TitleBarRow.Height = isFull ? new GridLength(0) : new GridLength(36);
+        TopTitleBar.Visibility = isFull ? Visibility.Collapsed : Visibility.Visible;
+        UpdateOscFromFocusedPane();
+    }
+
+    private async Task OpenSettingsDialogAsync()
+    {
+        var dialog = new SettingsDialog(_settings) { XamlRoot = RootGrid.XamlRoot };
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return;
+
+        dialog.ApplyTo(_settings);
+        _localization.SetCulture(_settings.Language);
+        _audioPolicy.PreferredSingleModeOutput = _settings.SingleModeAudioOutput;
+        _audioPolicy.EnableSoftLimiter = _settings.EnableSoftLimiter;
+        _audioPolicy.EnableAutoGainInMultiView = _settings.EnableAutoGainInMultiView;
+        _audioPolicy.EnableTwoPaneStereoPan = _settings.EnableTwoPaneStereoPan;
+
+        await _settingsStore.SaveSettingsAsync(_settings);
+
+        var quality = new VideoQualityOptions(
+            _settings.HwDecodeMode,
+            _settings.ScalerPreset,
+            _settings.HdrOutputMode,
+            _settings.ManualYouTubeQualityOverride);
+
+        foreach (var cell in _layout.Cells)
+        {
+            await cell.Pane.SetVideoQualityAsync(quality);
+        }
+
+        await ApplyAudioPolicyToAllPanesAsync();
+        ShowToast("설정이 저장되었습니다.");
+    }
+
+    private MenuFlyoutSubItem BuildPresetsSubmenu()
+    {
+        var presetSub = new MenuFlyoutSubItem { Text = _localization.Get("MenuPresets") };
+
+        var saveItem = new MenuFlyoutItem { Text = _localization.Get("MenuSavePreset") };
+        saveItem.Click += async (_, _) => await PromptSavePresetAsync();
+        presetSub.Items.Add(saveItem);
+
+        presetSub.Items.Add(new MenuFlyoutSeparator());
+
+        if (_presets.Count == 0)
+        {
+            presetSub.Items.Add(new MenuFlyoutItem { Text = "(저장된 프리셋 없음)", IsEnabled = false });
+        }
+        else
+        {
+            foreach (var preset in _presets)
+            {
+                var captured = preset;
+                var loadItem = new MenuFlyoutItem { Text = $"{preset.Name} ({preset.Columns}×{preset.Rows})" };
+                loadItem.Click += async (_, _) => await LoadPresetAsync(captured);
+                presetSub.Items.Add(loadItem);
+            }
+
+            presetSub.Items.Add(new MenuFlyoutSeparator());
+            var deleteSub = new MenuFlyoutSubItem { Text = "프리셋 삭제" };
+            foreach (var preset in _presets)
+            {
+                string presetName = preset.Name;
+                var delItem = new MenuFlyoutItem { Text = presetName };
+                delItem.Click += async (_, _) =>
+                {
+                    await _settingsStore.DeletePresetAsync(presetName);
+                    _presets = await _settingsStore.LoadPresetsAsync();
+                    ShowToast($"프리셋 삭제됨: {presetName}");
+                };
+                deleteSub.Items.Add(delItem);
+            }
+            presetSub.Items.Add(deleteSub);
+        }
+
+        return presetSub;
+    }
+
+    private async Task PromptSavePresetAsync()
+    {
+        var nameBox = new TextBox
+        {
+            Header = "프리셋 이름",
+            PlaceholderText = $"예: 멀티뷰 {_layout.Columns}x{_layout.Rows}",
+            Text = $"레이아웃 {_layout.Columns}x{_layout.Rows} ({DateTime.Now:MM-dd HH:mm})"
+        };
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = RootGrid.XamlRoot,
+            Title = _localization.Get("MenuSavePreset"),
+            Content = nameBox,
+            PrimaryButtonText = _localization.Get("Save"),
+            CloseButtonText = _localization.Get("Cancel"),
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var res = await dialog.ShowAsync();
+        if (res != ContentDialogResult.Primary) return;
+
+        string name = nameBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        var preset = _layout.ExportPreset(name);
+        await _settingsStore.SavePresetAsync(preset);
+        _presets = await _settingsStore.LoadPresetsAsync();
+        ShowToast($"멀티뷰 프리셋 저장됨: {name}");
+    }
+
+    private async Task LoadPresetAsync(MultiViewPreset preset)
+    {
+        if (!LayoutGridModel.IsValidDimensions(preset.Columns, preset.Rows))
+        {
+            ShowToast("유효하지 않은 프리셋 레이아웃입니다.");
+            return;
+        }
+
+        // Apply grid dimensions and splitter weights first.
+        var transition = _layout.ApplyDimensions(preset.Columns, preset.Rows, () => CreateEmptySlotPane());
+        foreach (var removed in transition.RemovedPanes)
+        {
+            DetachPaneEvents(removed);
+            await removed.DisposeAsync();
+        }
+
+        _layout.SetTrackWeights(preset.ColumnWeights, preset.RowWeights);
+        RenderCurrentStage();
+
+        // Populate every saved cell; YouTube loads automatically funnel through YtDlpService concurrency queue (2~3).
+        var loadTasks = new List<Task>();
+        foreach (var cell in preset.Cells)
+        {
+            if (cell.CellIndex < 0 || cell.CellIndex >= _layout.Cells.Count) continue;
+
+            if (cell.SourceKind == MediaSourceKind.YouTubeUrl && !string.IsNullOrWhiteSpace(cell.Location))
+            {
+                var pref = cell.YouTubePreference;
+                loadTasks.Add(RestoreYouTubeCellFromPresetAsync(cell, pref));
+            }
+            else if (cell.SourceKind == MediaSourceKind.LocalFile && !string.IsNullOrWhiteSpace(cell.Location) && File.Exists(cell.Location))
+            {
+                loadTasks.Add(RestoreLocalCellFromPresetAsync(cell));
+            }
+            else
+            {
+                await ClearCellAsync(cell.CellIndex);
+            }
+        }
+
+        await Task.WhenAll(loadTasks);
+        await ApplyAudioPolicyToAllPanesAsync();
+        ShowToast($"프리셋 불러옴: {preset.Name} ({preset.Columns}×{preset.Rows})");
+    }
+
+    private async Task RestoreYouTubeCellFromPresetAsync(MultiViewPresetCell cell, YouTubeEnginePreference pref)
+    {
+        await OpenYouTubeUrlInCellAsync(cell.CellIndex, cell.Location!, pref, cell.DisplayTitle);
+        ApplyPreservedAudioFlags(_layout.Cells[cell.CellIndex].Pane, new AudioPaneState(cell.VolumePercent, cell.IsMuted, cell.IsSolo));
+    }
+
+    private async Task RestoreLocalCellFromPresetAsync(MultiViewPresetCell cell)
+    {
+        await OpenLocalFileInCellAsync(cell.CellIndex, cell.Location!);
+        ApplyPreservedAudioFlags(_layout.Cells[cell.CellIndex].Pane, new AudioPaneState(cell.VolumePercent, cell.IsMuted, cell.IsSolo));
+    }
+
+    private async Task ResetAllCellsAudioMixAsync()
+    {
+        foreach (var cell in _layout.Cells)
+        {
+            ApplyPreservedAudioFlags(cell.Pane, new AudioPaneState(100, IsMuted: false, IsSolo: false, StereoPan: 0));
+        }
+
+        await ApplyAudioPolicyToAllPanesAsync();
+        ShowToast("모든 셀의 음소거/Solo가 초기화되었습니다.");
+    }
+
+    private Popup? _activeGridPickerPopup;
+
+    private MenuFlyoutItem CreateSplitScreenHoverMenuItem(MenuFlyout parentFlyout, string label)
+    {
+        var splitItem = new MenuFlyoutItem { Text = $"{label} ▸" };
+
+        var openDelayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        var closeDelayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
+        bool pointerInItem = false;
+        bool pointerInPopup = false;
+
+        void CloseSidePopup()
+        {
+            openDelayTimer.Stop();
+            closeDelayTimer.Stop();
+            if (_activeGridPickerPopup is not null)
+            {
+                _activeGridPickerPopup.IsOpen = false;
+                _activeGridPickerPopup = null;
+            }
+        }
+
+        void ShowSidePopup(bool standaloneLightDismiss = false)
+        {
+            if (!standaloneLightDismiss && _activeGridPickerPopup is { IsOpen: true })
+                return;
+
+            CloseSidePopup();
+
+            var picker = new GridPickerControl();
+            picker.InitializeState(_layout.Columns, _layout.Rows, _localization.CurrentCulture.StartsWith("ko"));
+
+            var container = new Border
+            {
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(245, 24, 28, 37)),
+                BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(72, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(4),
+                Child = picker
+            };
+
+            container.PointerEntered += (_, _) =>
+            {
+                pointerInPopup = true;
+                closeDelayTimer.Stop();
+            };
+            container.PointerExited += (_, _) =>
+            {
+                pointerInPopup = false;
+                if (!standaloneLightDismiss && !pointerInItem)
+                {
+                    closeDelayTimer.Stop();
+                    closeDelayTimer.Start();
+                }
+            };
+
+            var popup = new Popup
+            {
+                XamlRoot = RootGrid.XamlRoot,
+                IsLightDismissEnabled = standaloneLightDismiss,
+                Child = container
+            };
+
+            // Position the grid picker directly to the right of the hovered menu item (flip left if near right edge).
+            try
+            {
+                var transform = splitItem.TransformToVisual(RootGrid);
+                var topLeft = transform.TransformPoint(new Point(0, 0));
+                double itemW = splitItem.ActualWidth > 0 ? splitItem.ActualWidth : 210;
+                const double estimatedPickerW = 260;
+                const double estimatedPickerH = 310;
+
+                double x = topLeft.X + itemW + 6;
+                if (x + estimatedPickerW > RootGrid.ActualWidth - 8)
+                {
+                    x = Math.Max(8, topLeft.X - estimatedPickerW - 6);
+                }
+
+                double y = topLeft.Y - 8;
+                if (y + estimatedPickerH > RootGrid.ActualHeight - 8)
+                {
+                    y = Math.Max(8, RootGrid.ActualHeight - estimatedPickerH - 8);
+                }
+
+                popup.HorizontalOffset = x;
+                popup.VerticalOffset = y;
+            }
+            catch
+            {
+                popup.HorizontalOffset = 220;
+                popup.VerticalOffset = 120;
+            }
+
+            picker.DimensionsSelected += async (_, dims) =>
+            {
+                CloseSidePopup();
+                parentFlyout.Hide();
+                await ApplyGridDimensionsAsync(dims.Columns, dims.Rows);
+            };
+
+            _activeGridPickerPopup = popup;
+            popup.IsOpen = true;
+        }
+
+        openDelayTimer.Tick += (_, _) =>
+        {
+            openDelayTimer.Stop();
+            if (pointerInItem) ShowSidePopup(standaloneLightDismiss: false);
+        };
+
+        closeDelayTimer.Tick += (_, _) =>
+        {
+            closeDelayTimer.Stop();
+            if (!pointerInItem && !pointerInPopup) CloseSidePopup();
+        };
+
+        splitItem.PointerEntered += (_, _) =>
+        {
+            pointerInItem = true;
+            closeDelayTimer.Stop();
+            openDelayTimer.Stop();
+            openDelayTimer.Start();
+        };
+
+        splitItem.PointerExited += (_, _) =>
+        {
+            pointerInItem = false;
+            openDelayTimer.Stop();
+            if (!pointerInPopup)
+            {
+                closeDelayTimer.Stop();
+                closeDelayTimer.Start();
+            }
+        };
+
+        bool openedViaClick = false;
+        splitItem.Click += (_, _) =>
+        {
+            openedViaClick = true;
+            ShowSidePopup(standaloneLightDismiss: true);
+        };
+        parentFlyout.Closed += (_, _) =>
+        {
+            if (!openedViaClick) CloseSidePopup();
+        };
+
+        return splitItem;
+    }
+
+    private void ShowSingleModeContextMenu(Point position)
+    {
+        var flyout = new MenuFlyout();
+
+        var openFileItem = new MenuFlyoutItem { Text = $"{_localization.Get("MenuOpenFile")} (Ctrl+O)" };
+        openFileItem.Click += async (_, _) => await PickAndOpenLocalFileAsync(0);
+        flyout.Items.Add(openFileItem);
+
+        var openHolodexItem = new MenuFlyoutItem { Text = "Holodex 방송 선택... (Ctrl+H)" };
+        openHolodexItem.Click += (_, _) => OpenHolodexPickerWindowForCell(0);
+        flyout.Items.Add(openHolodexItem);
+
+        var openYtItem = new MenuFlyoutItem { Text = $"{_localization.Get("MenuOpenYouTube")} (Ctrl+U)" };
+        openYtItem.Click += async (_, _) => await OpenYouTubePromptForCellAsync(0);
+        flyout.Items.Add(openYtItem);
+
+        // Google Sheets-style Grid Picker pops up on the right side when hovering this item.
+        flyout.Items.Add(CreateSplitScreenHoverMenuItem(flyout, _localization.Get("MenuSplitScreen")));
+
+        flyout.Items.Add(BuildPresetsSubmenu());
+
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        AppendCommonPlayerMenuItems(flyout, 0);
+
+        flyout.ShowAt(RootGrid, new FlyoutShowOptions { Position = position });
+    }
+
+    private void ShowMultiViewCellContextMenu(int cellIndex, UIElement anchor, Point position)
+    {
+        var pane = _layout.Cells[cellIndex].Pane;
+        var flyout = new MenuFlyout();
+
+        var cellHolodex = new MenuFlyoutItem { Text = "이 셀에 홀로덱스 방송 넣기... (새 창)" };
+        cellHolodex.Click += (_, _) => OpenHolodexPickerWindowForCell(cellIndex);
+        flyout.Items.Add(cellHolodex);
+
+        var cellYt = new MenuFlyoutItem { Text = _localization.Get("MenuCellOpenYouTube") };
+        cellYt.Click += async (_, _) => await OpenYouTubePromptForCellAsync(cellIndex);
+        flyout.Items.Add(cellYt);
+
+        var cellLocal = new MenuFlyoutItem { Text = _localization.Get("MenuCellOpenLocal") };
+        cellLocal.Click += async (_, _) => await PickAndOpenLocalFileAsync(cellIndex);
+        flyout.Items.Add(cellLocal);
+
+        flyout.Items.Add(new MenuFlyoutSeparator());
+
+        var muteItem = new ToggleMenuFlyoutItem { Text = _localization.Get("MenuCellMute"), IsChecked = pane.AudioState.IsMuted };
+        muteItem.Click += async (_, _) => await ToggleCellMuteAsync(cellIndex);
+        flyout.Items.Add(muteItem);
+
+        var soloItem = new ToggleMenuFlyoutItem { Text = _localization.Get("MenuCellSolo"), IsChecked = pane.AudioState.IsSolo };
+        soloItem.Click += async (_, _) => await ToggleCellSoloAsync(cellIndex);
+        flyout.Items.Add(soloItem);
+
+        var zoomItem = new ToggleMenuFlyoutItem
+        {
+            Text = _localization.Get("MenuCellZoomToggle"),
+            IsChecked = _layout.MaximizedCellIndex == cellIndex
+        };
+        zoomItem.Click += (_, _) => ToggleCellMaximize(cellIndex);
+        flyout.Items.Add(zoomItem);
+
+        flyout.Items.Add(new MenuFlyoutSeparator());
+
+        var clearItem = new MenuFlyoutItem { Text = _localization.Get("MenuCellClear") };
+        clearItem.Click += async (_, _) => await ClearCellAsync(cellIndex);
+        flyout.Items.Add(clearItem);
+
+        var closeCompactItem = new MenuFlyoutItem { Text = _localization.Get("MenuCellCloseCompact") };
+        closeCompactItem.Click += async (_, _) => await CloseCellAsync(cellIndex, compactGrid: true);
+        flyout.Items.Add(closeCompactItem);
+
+        flyout.Items.Add(CreateSplitScreenHoverMenuItem(flyout, _localization.Get("MenuChangeSplit")));
+
+        var returnSingle = new MenuFlyoutItem { Text = _localization.Get("MenuReturnSingle") };
+        returnSingle.Click += async (_, _) => await ReturnToSingleModeAsync(cellIndex);
+        flyout.Items.Add(returnSingle);
+
+        // Multi-View Audio Mix quick controls
+        var mixSub = new MenuFlyoutSubItem { Text = "멀티뷰 오디오 믹싱" };
+        var limiterItem = new ToggleMenuFlyoutItem { Text = "Soft Limiter (클리핑 방지)", IsChecked = _settings.EnableSoftLimiter };
+        limiterItem.Click += async (_, _) =>
+        {
+            _settings.EnableSoftLimiter = !_settings.EnableSoftLimiter;
+            _audioPolicy.EnableSoftLimiter = _settings.EnableSoftLimiter;
+            await _settingsStore.SaveSettingsAsync(_settings);
+            await ApplyAudioPolicyToAllPanesAsync();
+            ShowToast(_settings.EnableSoftLimiter ? "Soft Limiter 활성화" : "Soft Limiter 비활성화");
+        };
+        mixSub.Items.Add(limiterItem);
+
+        var autoGainItem = new ToggleMenuFlyoutItem { Text = "자동 게인 보정", IsChecked = _settings.EnableAutoGainInMultiView };
+        autoGainItem.Click += async (_, _) =>
+        {
+            _settings.EnableAutoGainInMultiView = !_settings.EnableAutoGainInMultiView;
+            _audioPolicy.EnableAutoGainInMultiView = _settings.EnableAutoGainInMultiView;
+            await _settingsStore.SaveSettingsAsync(_settings);
+            await ApplyAudioPolicyToAllPanesAsync();
+        };
+        mixSub.Items.Add(autoGainItem);
+
+        var twoPanItem = new ToggleMenuFlyoutItem
+        {
+            Text = "2분할 스테레오 패닝 (좌/우 분리)",
+            IsChecked = _settings.EnableTwoPaneStereoPan,
+            IsEnabled = _layout.TotalCells == 2
+        };
+        twoPanItem.Click += async (_, _) =>
+        {
+            _settings.EnableTwoPaneStereoPan = !_settings.EnableTwoPaneStereoPan;
+            _audioPolicy.EnableTwoPaneStereoPan = _settings.EnableTwoPaneStereoPan;
+            await _settingsStore.SaveSettingsAsync(_settings);
+            await ApplyAudioPolicyToAllPanesAsync();
+            ShowToast(_settings.EnableTwoPaneStereoPan ? "2분할 좌/우 스테레오 패닝 활성화" : "2분할 스테레오 패닝 해제");
+        };
+        mixSub.Items.Add(twoPanItem);
+
+        mixSub.Items.Add(new MenuFlyoutSeparator());
+        var resetAudioItem = new MenuFlyoutItem { Text = "모든 셀 음소거/Solo 초기화 (전체 동시 출력)" };
+        resetAudioItem.Click += async (_, _) => await ResetAllCellsAudioMixAsync();
+        mixSub.Items.Add(resetAudioItem);
+        flyout.Items.Add(mixSub);
+
+        flyout.Items.Add(BuildPresetsSubmenu());
+
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        AppendCommonPlayerMenuItems(flyout, cellIndex);
+
+        flyout.ShowAt(anchor, new FlyoutShowOptions { Position = position });
+    }
+
+    private void AppendCommonPlayerMenuItems(MenuFlyout flyout, int cellIndex)
+    {
+        var targetPane = _layout.Cells[cellIndex].Pane;
+
+        var playPauseItem = new MenuFlyoutItem { Text = $"{_localization.Get("MenuPlayPause")} (Space)" };
+        playPauseItem.Click += async (_, _) => await targetPane.TogglePlayPauseAsync();
+        flyout.Items.Add(playPauseItem);
+
+        // Audio tracks submenu
+        var audioSub = new MenuFlyoutSubItem { Text = _localization.Get("MenuAudioTrack") };
+        if (targetPane.AudioTracks.Count == 0)
+        {
+            audioSub.Items.Add(new MenuFlyoutItem { Text = "(트랙 없음)", IsEnabled = false });
+        }
+        else
+        {
+            foreach (var tr in targetPane.AudioTracks)
+            {
+                var item = new ToggleMenuFlyoutItem { Text = tr.DisplayName, IsChecked = tr.IsSelected };
+                int id = tr.Id;
+                item.Click += async (_, _) => await targetPane.SelectAudioTrackAsync(id);
+                audioSub.Items.Add(item);
+            }
+        }
+        audioSub.Items.Add(new MenuFlyoutSeparator());
+        var audioDelayPlus = new MenuFlyoutItem { Text = "오디오 싱크 +100ms" };
+        audioDelayPlus.Click += async (_, _) => { _audioDelay += TimeSpan.FromMilliseconds(100); await targetPane.SetAudioDelayAsync(_audioDelay); ShowToast($"오디오 싱크: {_audioDelay.TotalMilliseconds:0}ms"); };
+        var audioDelayMinus = new MenuFlyoutItem { Text = "오디오 싱크 -100ms" };
+        audioDelayMinus.Click += async (_, _) => { _audioDelay -= TimeSpan.FromMilliseconds(100); await targetPane.SetAudioDelayAsync(_audioDelay); ShowToast($"오디오 싱크: {_audioDelay.TotalMilliseconds:0}ms"); };
+        audioSub.Items.Add(audioDelayPlus);
+        audioSub.Items.Add(audioDelayMinus);
+        flyout.Items.Add(audioSub);
+
+        // Subtitle submenu
+        var subSub = new MenuFlyoutSubItem { Text = _localization.Get("MenuSubtitle") };
+        var subOff = new ToggleMenuFlyoutItem { Text = "자막 끄기", IsChecked = targetPane.SubtitleTracks.All(t => !t.IsSelected) };
+        subOff.Click += async (_, _) => await targetPane.SelectSubtitleTrackAsync(null);
+        subSub.Items.Add(subOff);
+        foreach (var tr in targetPane.SubtitleTracks)
+        {
+            var item = new ToggleMenuFlyoutItem { Text = tr.DisplayName, IsChecked = tr.IsSelected };
+            int id = tr.Id;
+            item.Click += async (_, _) => await targetPane.SelectSubtitleTrackAsync(id);
+            subSub.Items.Add(item);
+        }
+        subSub.Items.Add(new MenuFlyoutSeparator());
+        var subDelayPlus = new MenuFlyoutItem { Text = "자막 싱크 +100ms" };
+        subDelayPlus.Click += async (_, _) =>
+        {
+            _settings.SubtitleStyle = _settings.SubtitleStyle with { Delay = _settings.SubtitleStyle.Delay + TimeSpan.FromMilliseconds(100) };
+            await targetPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
+            ShowToast($"자막 싱크: {_settings.SubtitleStyle.Delay.TotalMilliseconds:0}ms");
+        };
+        var subDelayMinus = new MenuFlyoutItem { Text = "자막 싱크 -100ms" };
+        subDelayMinus.Click += async (_, _) =>
+        {
+            _settings.SubtitleStyle = _settings.SubtitleStyle with { Delay = _settings.SubtitleStyle.Delay - TimeSpan.FromMilliseconds(100) };
+            await targetPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
+            ShowToast($"자막 싱크: {_settings.SubtitleStyle.Delay.TotalMilliseconds:0}ms");
+        };
+        var subBigger = new MenuFlyoutItem { Text = "자막 크기 크게" };
+        subBigger.Click += async (_, _) =>
+        {
+            _settings.SubtitleStyle = _settings.SubtitleStyle with { Scale = Math.Min(2.5, _settings.SubtitleStyle.Scale + 0.1) };
+            await targetPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
+        };
+        var subSmaller = new MenuFlyoutItem { Text = "자막 크기 작게" };
+        subSmaller.Click += async (_, _) =>
+        {
+            _settings.SubtitleStyle = _settings.SubtitleStyle with { Scale = Math.Max(0.5, _settings.SubtitleStyle.Scale - 0.1) };
+            await targetPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
+        };
+        subSub.Items.Add(subDelayPlus);
+        subSub.Items.Add(subDelayMinus);
+        subSub.Items.Add(subBigger);
+        subSub.Items.Add(subSmaller);
+        flyout.Items.Add(subSub);
+
+        // Video options submenu
+        var videoSub = new MenuFlyoutSubItem { Text = _localization.Get("MenuVideoOptions") };
+        foreach (AspectRatioMode aspect in Enum.GetValues<AspectRatioMode>())
+        {
+            var item = new ToggleMenuFlyoutItem { Text = $"비율: {aspect}", IsChecked = _transform.AspectRatio == aspect };
+            var captured = aspect;
+            item.Click += async (_, _) =>
+            {
+                _transform = _transform with { AspectRatio = captured };
+                await targetPane.SetVideoTransformAsync(_transform);
+            };
+            videoSub.Items.Add(item);
+        }
+        videoSub.Items.Add(new MenuFlyoutSeparator());
+        var rotateItem = new MenuFlyoutItem { Text = "90° 회전" };
+        rotateItem.Click += async (_, _) =>
+        {
+            _transform = _transform with { RotationDegrees = (_transform.RotationDegrees + 90) % 360 };
+            await targetPane.SetVideoTransformAsync(_transform);
+            ShowToast($"회전: {_transform.RotationDegrees}°");
+        };
+        var flipItem = new ToggleMenuFlyoutItem { Text = "좌우 반전", IsChecked = _transform.FlipHorizontal };
+        flipItem.Click += async (_, _) =>
+        {
+            _transform = _transform with { FlipHorizontal = !_transform.FlipHorizontal };
+            await targetPane.SetVideoTransformAsync(_transform);
+        };
+        var abItem = new MenuFlyoutItem { Text = "A-B 구간 반복 (L)" };
+        abItem.Click += async (_, _) => await CycleAbLoopAsync();
+        var screenshotItem = new MenuFlyoutItem { Text = "무손실 PNG 스크린샷 (S)" };
+        screenshotItem.Click += async (_, _) => await CaptureScreenshotAsync();
+        videoSub.Items.Add(rotateItem);
+        videoSub.Items.Add(flipItem);
+        videoSub.Items.Add(abItem);
+        videoSub.Items.Add(screenshotItem);
+        flyout.Items.Add(videoSub);
+
+        var aotItem = new ToggleMenuFlyoutItem { Text = _localization.Get("MenuAlwaysOnTop"), IsChecked = _settings.AlwaysOnTop };
+        aotItem.Click += async (_, _) =>
+        {
+            _settings.AlwaysOnTop = !_settings.AlwaysOnTop;
+            WindowHelper.SetAlwaysOnTop(this, _settings.AlwaysOnTop);
+            await _settingsStore.SaveSettingsAsync(_settings);
+        };
+        flyout.Items.Add(aotItem);
+
+        // Playlist submenu
+        var playlistSub = new MenuFlyoutSubItem { Text = _localization.Get("MenuPlaylist") };
+        if (_playlist.Count == 0)
+        {
+            playlistSub.Items.Add(new MenuFlyoutItem { Text = "(재생목록 비어 있음)", IsEnabled = false });
+        }
+        else
+        {
+            for (int i = 0; i < _playlist.Count; i++)
+            {
+                int capturedIdx = i;
+                var pItem = new ToggleMenuFlyoutItem
+                {
+                    Text = $"{i + 1}. {Path.GetFileName(_playlist[i])}",
+                    IsChecked = i == _playlistIndex
+                };
+                pItem.Click += async (_, _) =>
+                {
+                    _playlistIndex = capturedIdx;
+                    await OpenLocalFileInCellAsync(_layout.FocusedCellIndex, _playlist[capturedIdx]);
+                };
+                playlistSub.Items.Add(pItem);
+            }
+        }
+        flyout.Items.Add(playlistSub);
+
+        var statsItem = new MenuFlyoutItem { Text = $"{_localization.Get("MenuStats")} (Tab)" };
+        statsItem.Click += (_, _) => ToggleStatsOverlay();
+        flyout.Items.Add(statsItem);
+
+        var chatToggleItem = new ToggleMenuFlyoutItem
+        {
+            Text = "YouTube 채팅 / 댓글 패널 (C)",
+            IsChecked = _isChatPanelVisible
+        };
+        chatToggleItem.Click += async (_, _) => await ToggleChatPanelAsync();
+        flyout.Items.Add(chatToggleItem);
+
+        var googleLoginItem = new MenuFlyoutItem { Text = "YouTube Google 로그인..." };
+        googleLoginItem.Click += async (_, _) =>
+        {
+            SetChatPanelVisibility(true, userInitiated: true);
+            await ChatPanel.StartGoogleLoginAsync();
+        };
+        flyout.Items.Add(googleLoginItem);
+
+        var settingsItem = new MenuFlyoutItem { Text = _localization.Get("MenuSettings") };
+        settingsItem.Click += async (_, _) => await OpenSettingsDialogAsync();
+        flyout.Items.Add(settingsItem);
+    }
+
+    private void UpdateOscFromFocusedPane()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            var pane = FocusedPane;
+            string oscTitle = pane.Kind == PaneKind.EmptySlot ? "MultiPlayer" : pane.Title;
+            OscBar.UpdatePlaybackState(
+                pane.State == PanePlaybackState.Playing,
+                oscTitle,
+                pane.PlaybackSpeed,
+                WindowHelper.IsFullscreen(this));
+            OscBar.UpdateTimeline(pane.Position, pane.Duration);
+            OscBar.UpdateVolume(pane.AudioState.VolumePercent, pane.AudioState.IsMuted);
+        });
+    }
+
+    private void ShowChrome()
+    {
+        OscBar.Opacity = 1;
+        if (_cursorHidden)
+        {
+            WindowHelper.SetCursorVisible(true);
+            _cursorHidden = false;
+        }
+
+        ResetOscHideTimer();
+    }
+
+    private void ResetOscHideTimer()
+    {
+        _oscHideTimer.Stop();
+        if (!_isPointerOverOsc && _layout.Cells.Any(c => c.Pane.State == PanePlaybackState.Playing))
+        {
+            _oscHideTimer.Start();
+        }
+    }
+
+    private void HideChrome()
+    {
+        _oscHideTimer.Stop();
+        if (_isPointerOverOsc || !_layout.Cells.Any(c => c.Pane.State == PanePlaybackState.Playing))
+            return;
+
+        OscBar.Opacity = 0;
+        if (!_cursorHidden && _layout.Mode == ViewMode.Single && !_isChatPanelVisible)
+        {
+            WindowHelper.SetCursorVisible(false);
+            _cursorHidden = true;
+        }
+    }
+
+    private void SetChatPanelVisibility(bool visible, bool userInitiated)
+    {
+        _isChatPanelVisible = visible;
+        if (userInitiated)
+        {
+            _userManuallyHidChat = !visible;
+        }
+
+        if (visible)
+        {
+            ChatSplitterColumn.Width = new GridLength(5);
+            ChatPanelColumn.Width = new GridLength(Math.Clamp(_chatPanelWidth, 280, 640));
+            ChatSplitter.Visibility = Visibility.Visible;
+            ChatPanel.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ChatSplitterColumn.Width = new GridLength(0);
+            ChatPanelColumn.Width = new GridLength(0);
+            ChatSplitter.Visibility = Visibility.Collapsed;
+            ChatPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async Task ToggleChatPanelAsync()
+    {
+        bool next = !_isChatPanelVisible;
+        SetChatPanelVisibility(next, userInitiated: true);
+        if (next)
+        {
+            await SyncChatPanelWithFocusedPaneAsync(autoOpenIfYouTube: false);
+        }
+    }
+
+    private async Task SyncChatPanelWithFocusedPaneAsync(bool autoOpenIfYouTube)
+    {
+        var pane = FocusedPane;
+        bool isYouTube = pane.Source?.Kind == MediaSourceKind.YouTubeUrl;
+        if (isYouTube && autoOpenIfYouTube && !_isChatPanelVisible)
+        {
+            SetChatPanelVisibility(true, userInitiated: false);
+        }
+
+        if (_isChatPanelVisible || isYouTube)
+        {
+            string label = _layout.Mode == ViewMode.MultiView
+                ? $"셀 #{_layout.FocusedCellIndex + 1} · {pane.Title}"
+                : pane.Title;
+
+            if (_isChatPanelVisible)
+            {
+                await ChatPanel.SetVideoAsync(isYouTube ? pane.Source?.Location : null, label);
+            }
+        }
+    }
+
+    private void ChatSplitter_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        ChatSplitter.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(200, 76, 194, 255));
+    }
+
+    private void ChatSplitter_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingChatSplitter)
+        {
+            ChatSplitter.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(56, 255, 255, 255));
+        }
+    }
+
+    private void ChatSplitter_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _isDraggingChatSplitter = true;
+        _chatDragStartX = e.GetCurrentPoint(ContentLayoutGrid).Position.X;
+        _chatDragStartWidth = ChatPanelColumn.Width.Value;
+        ChatSplitter.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void ChatSplitter_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingChatSplitter) return;
+        double currentX = e.GetCurrentPoint(ContentLayoutGrid).Position.X;
+        double delta = _chatDragStartX - currentX;
+        _chatPanelWidth = Math.Clamp(_chatDragStartWidth + delta, 280, 640);
+        ChatPanelColumn.Width = new GridLength(_chatPanelWidth);
+    }
+
+    private void ChatSplitter_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isDraggingChatSplitter) return;
+        _isDraggingChatSplitter = false;
+        ChatSplitter.ReleasePointerCapture(e.Pointer);
+        ChatSplitter.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(56, 255, 255, 255));
+        e.Handled = true;
+    }
+
+    private void ChatSplitter_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _isDraggingChatSplitter = false;
+        ChatSplitter.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(56, 255, 255, 255));
+    }
+
+    private void ShowToast(string message)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            ToastText.Text = message;
+            ToastBanner.Opacity = 1;
+            _toastTimer.Stop();
+            _toastTimer.Start();
+        });
+    }
+
+    private async Task SaveCurrentResumePositionAsync()
+    {
+        if (!_settings.ResumePlayback) return;
+        foreach (var cell in _layout.Cells)
+        {
+            if (cell.Pane.Source is not null && cell.Pane.Duration.TotalSeconds > 10)
+            {
+                await _resumeStore.SavePositionAsync(cell.Pane.Source, cell.Pane.Position, cell.Pane.Duration);
+            }
+        }
+    }
+
+    private void OnPanePositionChanged(object? sender, TimeSpan pos)
+    {
+        if (ReferenceEquals(sender, FocusedPane))
+        {
+            DispatcherQueue.TryEnqueue(() => OscBar.UpdateTimeline(pos, FocusedPane.Duration));
+        }
+    }
+
+    private void OnPaneDurationChanged(object? sender, TimeSpan dur)
+    {
+        if (ReferenceEquals(sender, FocusedPane))
+        {
+            DispatcherQueue.TryEnqueue(() => OscBar.UpdateTimeline(FocusedPane.Position, dur));
+        }
+    }
+
+    private void OnPaneStateChanged(object? sender, PanePlaybackState state)
+    {
+        if (ReferenceEquals(sender, FocusedPane))
+        {
+            UpdateOscFromFocusedPane();
+            DispatcherQueue.TryEnqueue(ResetOscHideTimer);
+        }
+    }
+
+    private void OnPaneErrorOccurred(object? sender, PaneErrorEventArgs e)
+    {
+        _logger.Error("Playback", e.Message);
+        ShowToast($"재생 오류: {e.Message}");
+    }
+
+    private void OnPaneEndOfFileReached(object? sender, EventArgs e)
+    {
+        if (_layout.Mode == ViewMode.Single && _playlistIndex + 1 < _playlist.Count)
+        {
+            DispatcherQueue.TryEnqueue(async () => await PlayPlaylistDeltaAsync(+1));
+        }
+    }
+
+    private void RootGrid_PointerMoved(object sender, PointerRoutedEventArgs e) => ShowChrome();
+
+    private void RootGrid_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (_cursorHidden)
+        {
+            WindowHelper.SetCursorVisible(true);
+            _cursorHidden = false;
+        }
+    }
+
+    private void RootGrid_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        ShowChrome();
+        if (_layout.Mode == ViewMode.Single)
+        {
+            ShowSingleModeContextMenu(e.GetPosition(RootGrid));
+        }
+        else
+        {
+            ShowMultiViewCellContextMenu(_layout.FocusedCellIndex, RootGrid, e.GetPosition(RootGrid));
+        }
+        e.Handled = true;
+    }
+
+    private void RootGrid_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (e.OriginalSource is FrameworkElement fe && IsDescendantOf(fe, OscBar))
+            return;
+        ToggleFullscreen();
+    }
+
+    private static bool IsDescendantOf(DependencyObject child, DependencyObject target)
+    {
+        DependencyObject? cur = child;
+        while (cur is not null)
+        {
+            if (ReferenceEquals(cur, target)) return true;
+            cur = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(cur);
+        }
+
+        return false;
+    }
+
+    private void RootGrid_DragOver(object sender, DragEventArgs e)
+    {
+        bool accepts = e.DataView.Contains(StandardDataFormats.StorageItems)
+            || e.DataView.Contains(StandardDataFormats.WebLink)
+            || e.DataView.Contains(StandardDataFormats.Text);
+
+        e.AcceptedOperation = accepts ? DataPackageOperation.Copy : DataPackageOperation.None;
+    }
+
+    private async void RootGrid_Drop(object sender, DragEventArgs e)
+    {
+        if (e.DataView.Contains(StandardDataFormats.WebLink))
+        {
+            var uri = await e.DataView.GetWebLinkAsync();
+            if (YouTubeUrlParser.IsYouTubeUrl(uri.AbsoluteUri))
+            {
+                var pref = _settings.PreferOfficialEmbedDefault
+                    ? YouTubeEnginePreference.ForceWebView2
+                    : YouTubeEnginePreference.AutoYtDlpFirst;
+                await OpenYouTubeUrlInCellAsync(_layout.FocusedCellIndex, uri.AbsoluteUri, pref);
+                return;
+            }
+        }
+        else if (e.DataView.Contains(StandardDataFormats.Text) && !e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            string text = await e.DataView.GetTextAsync();
+            string? yt = YouTubeUrlParser.ExtractFirstYouTubeUrlFromText(text);
+            if (!string.IsNullOrWhiteSpace(yt))
+            {
+                var pref = _settings.PreferOfficialEmbedDefault
+                    ? YouTubeEnginePreference.ForceWebView2
+                    : YouTubeEnginePreference.AutoYtDlpFirst;
+                await OpenYouTubeUrlInCellAsync(_layout.FocusedCellIndex, yt, pref);
+                return;
+            }
+        }
+
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        var items = await e.DataView.GetStorageItemsAsync();
+        if (items.Count == 0) return;
+
+        var videoFiles = new List<string>();
+        var subFiles = new List<string>();
+
+        foreach (var item in items)
+        {
+            if (item is StorageFile file)
+            {
+                string ext = Path.GetExtension(file.Path);
+                if (SubtitleExtensions.Contains(ext)) subFiles.Add(file.Path);
+                else videoFiles.Add(file.Path);
+            }
+            else if (item is StorageFolder folder)
+            {
+                var found = Directory.EnumerateFiles(folder.Path, "*.*", SearchOption.TopDirectoryOnly)
+                    .Where(p => VideoExtensions.Contains(Path.GetExtension(p)))
+                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
+                videoFiles.AddRange(found);
+            }
+        }
+
+        foreach (string sub in subFiles)
+        {
+            await FocusedPane.AddExternalSubtitleAsync(sub);
+            ShowToast($"자막 추가: {Path.GetFileName(sub)}");
+        }
+
+        if (videoFiles.Count > 0)
+        {
+            if (_layout.Mode == ViewMode.Single)
+            {
+                _playlist.Clear();
+                _playlist.AddRange(videoFiles);
+                _playlistIndex = 0;
+            }
+            await OpenLocalFileInCellAsync(_layout.FocusedCellIndex, videoFiles[0]);
+        }
+    }
+
+    private async void RootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // Do not hijack keyboard shortcuts while user is typing inside the YouTube Chat or Startup Holodex view.
+        if (e.OriginalSource is DependencyObject src &&
+            (IsDescendantOf(src, ChatPanel) || IsDescendantOf(src, StartupHolodexView)))
+            return;
+
+        bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+        bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+        bool alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
+
+        // 1~9 focus switch in Multi-View mode
+        if (!ctrl && !alt && e.Key >= VirtualKey.Number1 && e.Key <= VirtualKey.Number9)
+        {
+            int targetCell = (int)(e.Key - VirtualKey.Number1);
+            if (targetCell < _layout.TotalCells)
+            {
+                _layout.SetFocus(targetCell);
+                _multiViewHost?.RefreshCellStates(_layout);
+                UpdateOscFromFocusedPane();
+                UpdateWindowTitle();
+                await SyncChatPanelWithFocusedPaneAsync(autoOpenIfYouTube: false);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        switch (e.Key)
+        {
+            case VirtualKey.Space:
+                if (shift)
+                {
+                    foreach (var cell in _layout.Cells) await cell.Pane.TogglePlayPauseAsync();
+                }
+                else
+                {
+                    await FocusedPane.TogglePlayPauseAsync();
+                }
+                e.Handled = true;
+                break;
+
+            case VirtualKey.Left:
+                await FocusedPane.SeekAsync(TimeSpan.FromSeconds(-(shift ? _settings.LargeSeekStepSeconds : _settings.SeekStepSeconds)), SeekMode.Relative);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.Right:
+                await FocusedPane.SeekAsync(TimeSpan.FromSeconds(shift ? _settings.LargeSeekStepSeconds : _settings.SeekStepSeconds), SeekMode.Relative);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.Up:
+                await SetCellVolumeAsync(_layout.FocusedCellIndex, FocusedPane.AudioState.VolumePercent + 5);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.Down:
+                await SetCellVolumeAsync(_layout.FocusedCellIndex, FocusedPane.AudioState.VolumePercent - 5);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.M:
+                await ToggleCellMuteAsync(_layout.FocusedCellIndex);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.F:
+                ToggleFullscreen();
+                e.Handled = true;
+                break;
+
+            case VirtualKey.Enter when alt:
+                ToggleFullscreen();
+                e.Handled = true;
+                break;
+
+            case VirtualKey.Escape when WindowHelper.IsFullscreen(this):
+                ToggleFullscreen();
+                e.Handled = true;
+                break;
+
+            case VirtualKey.O when ctrl:
+                await PickAndOpenLocalFileAsync(_layout.FocusedCellIndex);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.U when ctrl:
+                await OpenYouTubePromptForCellAsync(_layout.FocusedCellIndex);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.H when ctrl:
+                OpenHolodexPickerWindowForCell(_layout.FocusedCellIndex);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.Tab:
+            case VirtualKey.J when ctrl:
+                ToggleStatsOverlay();
+                e.Handled = true;
+                break;
+
+            case VirtualKey.S when !ctrl:
+                await CaptureScreenshotAsync();
+                e.Handled = true;
+                break;
+
+            case VirtualKey.L:
+                await CycleAbLoopAsync();
+                e.Handled = true;
+                break;
+
+            case VirtualKey.C when !ctrl && !alt:
+                await ToggleChatPanelAsync();
+                e.Handled = true;
+                break;
+
+            case (VirtualKey)190: // '.'
+                await FocusedPane.StepFrameAsync(+1);
+                e.Handled = true;
+                break;
+
+            case (VirtualKey)188: // ','
+                await FocusedPane.StepFrameAsync(-1);
+                e.Handled = true;
+                break;
+
+            case (VirtualKey)219: // '['
+                await StepSpeedAsync(-1);
+                e.Handled = true;
+                break;
+
+            case (VirtualKey)221: // ']'
+                await StepSpeedAsync(+1);
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void OnWindowClosed(object sender, WindowEventArgs args)
+    {
+        _oscHideTimer.Stop();
+        _statsTimer.Stop();
+        _toastTimer.Stop();
+        _resumeSaveTimer.Stop();
+
+        if (_cursorHidden)
+        {
+            WindowHelper.SetCursorVisible(true);
+            _cursorHidden = false;
+        }
+
+        // Snapshot resume positions synchronously on UI thread, then persist on ThreadPool
+        // (avoids DispatcherQueueSynchronizationContext deadlock from blocking .GetResult() on UI thread).
+        var resumeSnapshots = new List<(MediaSource Source, TimeSpan Position, TimeSpan Duration)>();
+        if (_settings.ResumePlayback)
+        {
+            foreach (var cell in _layout.Cells)
+            {
+                if (cell.Pane.Source is not null && cell.Pane.Duration.TotalSeconds > 10)
+                {
+                    resumeSnapshots.Add((cell.Pane.Source, cell.Pane.Position, cell.Pane.Duration));
+                }
+            }
+        }
+
+        var panesToDispose = _layout.Cells.Select(c => c.Pane).ToList();
+        foreach (var pane in panesToDispose)
+        {
+            DetachPaneEvents(pane);
+        }
+
+        try
+        {
+            Task.Run(async () =>
+            {
+                foreach (var (src, pos, dur) in resumeSnapshots)
+                {
+                    try { await _resumeStore.SavePositionAsync(src, pos, dur).ConfigureAwait(false); } catch { }
+                }
+            }).Wait(TimeSpan.FromMilliseconds(600));
+        }
+        catch { }
+
+        // Close any open Holodex picker windows cleanly.
+        foreach (var pickerWin in _openHolodexWindows.ToList())
+        {
+            try { pickerWin.Close(); } catch { }
+        }
+        _openHolodexWindows.Clear();
+
+        // Detach visual trees on UI thread first, then tear down native mpv/yt-dlp handles off the UI thread.
+        StartupHolodexView.Dispose();
+        ChatPanel.Dispose();
+        _multiViewHost?.DetachAllPanes();
+        StageContainer.Children.Clear();
+
+        try
+        {
+            Task.Run(() =>
+            {
+                foreach (var pane in panesToDispose)
+                {
+                    try { pane.Dispose(); } catch { }
+                }
+
+                try { _ytDlpService.Dispose(); } catch { }
+            }).Wait(TimeSpan.FromMilliseconds(1500));
+        }
+        catch { }
+    }
+}

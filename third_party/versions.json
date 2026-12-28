@@ -1,0 +1,19 @@
+{
+  "pinnedAt": "2026-12-28",
+  "dotnetSdk": "10.0.405",
+  "dotnetTargetFramework": "net10.0-windows10.0.22621.0",
+  "windowsAppSdk": "2.7.2",
+  "communityToolkitMvvm": "8.4.2",
+  "libmpv": {
+    "source": "shinchiro/mpv-winbuild-cmake",
+    "tag": "20261210",
+    "asset": "mpv-dev-x86_64-20261210-git-afd386480c.7z",
+    "binary": "libmpv-2.dll"
+  },
+  "ytDlp": {
+    "source": "yt-dlp/yt-dlp",
+    "tag": "2026.12.12",
+    "asset": "yt-dlp.exe",
+    "binary": "yt-dlp.exe"
+  }
+}

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="MultiPlayer.App.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    RequestedTheme="Dark">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <SolidColorBrush x:Key="PlayerBackgroundBrush" Color="#FF0B0C10" />
+            <SolidColorBrush x:Key="OscSurfaceBrush" Color="#D8161920" />
+            <SolidColorBrush x:Key="OscBorderBrush" Color="#33FFFFFF" />
+            <SolidColorBrush x:Key="AccentFocusBrush" Color="#FF4CC2FF" />
+            <SolidColorBrush x:Key="SubtleSurfaceBrush" Color="#CC14171F" />
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="MultiPlayer.App.Controls.HolodexBrowserControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:MultiPlayer.Core.Models">
+
+    <Grid Background="#FF0B0D12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: Top Toolbar -->
+        <Grid
+            Grid.Row="0"
+            Padding="14,10"
+            Background="#FF121620"
+            BorderThickness="0,0,0,1"
+            BorderBrush="#22FFFFFF"
+            ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock
+                    x:Name="HeaderTitleText"
+                    Text="Holodex"
+                    FontSize="15"
+                    FontWeight="SemiBold"
+                    Foreground="#FF64D2FF"
+                    VerticalAlignment="Center" />
+
+                <ToggleButton
+                    x:Name="ApiModeButton"
+                    Content="API 모드"
+                    FontSize="12"
+                    Padding="10,4"
+                    CornerRadius="6"
+                    Click="ApiModeButton_Click" />
+
+                <ToggleButton
+                    x:Name="WebModeButton"
+                    Content="웹 모드 (holodex.net)"
+                    FontSize="12"
+                    Padding="10,4"
+                    CornerRadius="6"
+                    Click="WebModeButton_Click" />
+            </StackPanel>
+
+            <TextBlock
+                x:Name="HintBannerText"
+                Grid.Column="1"
+                Text="방송을 클릭하면 플레이어에서 즉시 재생됩니다."
+                FontSize="12"
+                Foreground="#99FFFFFF"
+                VerticalAlignment="Center"
+                TextTrimming="CharacterEllipsis" />
+
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Button
+                    x:Name="QuickSplitButton"
+                    Content="화면 분할"
+                    FontSize="12"
+                    Padding="10,4"
+                    CornerRadius="6"
+                    Visibility="Collapsed"
+                    Click="QuickSplitButton_Click" />
+
+                <Button
+                    x:Name="QuickYouTubeButton"
+                    Content="YouTube URL"
+                    FontSize="12"
+                    Padding="10,4"
+                    CornerRadius="6"
+                    Visibility="Collapsed"
+                    Click="QuickYouTubeButton_Click" />
+
+                <Button
+                    x:Name="QuickLocalButton"
+                    Content="로컬 파일"
+                    FontSize="12"
+                    Padding="10,4"
+                    CornerRadius="6"
+                    Visibility="Collapsed"
+                    Click="QuickLocalButton_Click" />
+
+                <Button
+                    x:Name="ApiKeyButton"
+                    Content="API 키 설정"
+                    FontSize="12"
+                    Padding="10,4"
+                    CornerRadius="6"
+                    Click="ApiKeyButton_Click" />
+
+                <Button
+                    x:Name="RefreshButton"
+                    Padding="7,5"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    ToolTipService.ToolTip="새로고침"
+                    Click="RefreshButton_Click">
+                    <FontIcon Glyph="&#xE72C;" FontSize="13" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Row 1: API Mode Filter Bar (visible only in API mode) -->
+        <Grid
+            x:Name="ApiFilterBar"
+            Grid.Row="1"
+            Padding="14,8"
+            Background="#FF0E1118"
+            BorderThickness="0,0,0,1"
+            BorderBrush="#18FFFFFF"
+            ColumnSpacing="10"
+            Visibility="Collapsed">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4">
+                <ToggleButton x:Name="LiveTabBtn" Content="라이브" IsChecked="True" FontSize="12" Padding="10,4" CornerRadius="6" Click="StatusTab_Click" Tag="live" />
+                <ToggleButton x:Name="UpcomingTabBtn" Content="예정" IsChecked="False" FontSize="12" Padding="10,4" CornerRadius="6" Click="StatusTab_Click" Tag="upcoming" />
+                <ToggleButton x:Name="PastTabBtn" Content="최근" IsChecked="False" FontSize="12" Padding="10,4" CornerRadius="6" Click="StatusTab_Click" Tag="past" />
+            </StackPanel>
+
+            <ComboBox
+                x:Name="OrgCombo"
+                Grid.Column="1"
+                MinWidth="140"
+                SelectionChanged="OrgCombo_SelectionChanged">
+                <ComboBoxItem Content="Hololive" Tag="Hololive" />
+                <ComboBoxItem Content="Nijisanji" Tag="Nijisanji" />
+                <ComboBoxItem Content="VSPO" Tag="VSPO" />
+                <ComboBoxItem Content="Independents" Tag="Independents" />
+                <ComboBoxItem Content="VShojo" Tag="VShojo" />
+                <ComboBoxItem Content="전체 (All)" Tag="All" />
+            </ComboBox>
+
+            <TextBox
+                x:Name="SearchBox"
+                Grid.Column="2"
+                PlaceholderText="방송 제목 / 키워드 검색 (Enter)"
+                KeyDown="SearchBox_KeyDown" />
+
+            <Button
+                Grid.Column="3"
+                Content="검색"
+                Padding="12,5"
+                CornerRadius="6"
+                Click="SearchButton_Click" />
+        </Grid>
+
+        <!-- Row 2: Main Content Area -->
+        <Grid Grid.Row="2">
+            <!-- Native API v2 Stream Grid -->
+            <Grid x:Name="ApiGridContainer" Visibility="Collapsed">
+                <GridView
+                    x:Name="VideoGridView"
+                    Padding="14"
+                    SelectionMode="None"
+                    IsItemClickEnabled="True"
+                    ItemClick="VideoGridView_ItemClick">
+                    <GridView.ItemTemplate>
+                        <DataTemplate x:DataType="models:HolodexVideoItem">
+                            <Border
+                                Width="250"
+                                Height="212"
+                                Margin="6"
+                                CornerRadius="10"
+                                Background="#FF151923"
+                                BorderThickness="1"
+                                BorderBrush="#22FFFFFF">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="140" />
+                                        <RowDefinition Height="*" />
+                                    </Grid.RowDefinitions>
+
+                                    <Grid Grid.Row="0">
+                                        <Image
+                                            Source="{x:Bind ThumbnailUrl}"
+                                            Stretch="UniformToFill" />
+                                        <Border
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Bottom"
+                                            Margin="8"
+                                            Padding="6,2"
+                                            CornerRadius="5"
+                                            Background="#DDCC2222">
+                                            <TextBlock
+                                                Text="{x:Bind StatusBadgeText}"
+                                                FontSize="10.5"
+                                                FontWeight="Bold"
+                                                Foreground="#FFFFFFFF" />
+                                        </Border>
+                                    </Grid>
+
+                                    <StackPanel Grid.Row="1" Padding="10,7" Spacing="3">
+                                        <TextBlock
+                                            Text="{x:Bind Title}"
+                                            FontSize="12"
+                                            FontWeight="SemiBold"
+                                            Foreground="#F0FFFFFF"
+                                            MaxLines="2"
+                                            TextWrapping="Wrap"
+                                            TextTrimming="CharacterEllipsis" />
+                                        <TextBlock
+                                            Text="{x:Bind Channel.DisplayName}"
+                                            FontSize="11"
+                                            Foreground="#99A8B8CC"
+                                            TextTrimming="CharacterEllipsis" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </GridView.ItemTemplate>
+                </GridView>
+
+                <StackPanel
+                    x:Name="ApiStatusOverlay"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Spacing="10"
+                    MaxWidth="420"
+                    Visibility="Collapsed">
+                    <TextBlock
+                        x:Name="ApiStatusMessage"
+                        FontSize="13"
+                        Foreground="#D8FFFFFF"
+                        TextAlignment="Center"
+                        TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+                        <Button Content="Holodex API 키 입력" Click="ApiKeyButton_Click" CornerRadius="8" />
+                        <Button Content="웹 모드로 바로 보기" Click="WebModeButton_Click" CornerRadius="8" />
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+
+            <!-- Embedded Holodex Web Mode (zero-key out-of-the-box with click-to-play interception) -->
+            <WebView2
+                x:Name="HolodexWebView"
+                Visibility="Collapsed"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Stretch" />
+
+            <ProgressRing
+                x:Name="LoadingRing"
+                Width="38"
+                Height="38"
+                IsActive="False"
+                Visibility="Collapsed"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center" />
+        </Grid>
+    </Grid>
+</UserControl>

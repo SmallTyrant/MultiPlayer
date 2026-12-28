@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="MultiPlayer.App.Views.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:MultiPlayer.App.Controls"
+    Title="MultiPlayer">
+
+    <Grid
+        x:Name="RootGrid"
+        Background="{StaticResource PlayerBackgroundBrush}"
+        AllowDrop="True"
+        DragOver="RootGrid_DragOver"
+        Drop="RootGrid_Drop"
+        PointerMoved="RootGrid_PointerMoved"
+        PointerExited="RootGrid_PointerExited"
+        KeyDown="RootGrid_KeyDown">
+
+        <Grid.RowDefinitions>
+            <RowDefinition x:Name="TitleBarRow" Height="36" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Row 0: Dedicated Top Title Bar (never overlaps Row 1 video cells or chat panel) -->
+        <Grid
+            x:Name="TopTitleBar"
+            Grid.Row="0"
+            Height="36"
+            Background="#FF0D1016"
+            BorderThickness="0,0,0,1"
+            BorderBrush="#1AFFFFFF"
+            IsHitTestVisible="True">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="144" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" Margin="14,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                <TextBlock
+                    x:Name="TopTitleText"
+                    Text=""
+                    FontSize="12.5"
+                    FontWeight="SemiBold"
+                    Foreground="#E8FFFFFF"
+                    MaxWidth="460"
+                    TextTrimming="CharacterEllipsis"
+                    VerticalAlignment="Center"
+                    Visibility="Collapsed" />
+                <Border
+                    x:Name="TopModeBadge"
+                    Padding="7,2"
+                    CornerRadius="8"
+                    Background="#334CC2FF"
+                    Visibility="Collapsed">
+                    <TextBlock
+                        x:Name="TopModeBadgeText"
+                        FontSize="10.5"
+                        FontWeight="SemiBold"
+                        Foreground="#FF8CE0FF" />
+                </Border>
+            </StackPanel>
+
+            <Border x:Name="DragRegion" Grid.Column="1" Background="Transparent" IsHitTestVisible="False" />
+        </Grid>
+
+        <!-- Row 1: Left Video Stage + Optional Resizable Right YouTube Chat Panel -->
+        <Grid x:Name="ContentLayoutGrid" Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition x:Name="ChatSplitterColumn" Width="0" />
+                <ColumnDefinition x:Name="ChatPanelColumn" Width="0" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Column 0: Video Stage & Video-Area Overlays -->
+            <Grid
+                x:Name="VideoAreaGrid"
+                Grid.Column="0"
+                Background="Transparent"
+                RightTapped="RootGrid_RightTapped"
+                DoubleTapped="RootGrid_DoubleTapped">
+
+                <Grid x:Name="StageContainer" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+
+                <!-- Startup Holodex Browser View (shown on initial launch; hides immediately when a video starts or screen splits) -->
+                <controls:HolodexBrowserControl
+                    x:Name="StartupHolodexView"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"
+                    Visibility="Collapsed" />
+
+                <!-- Stats Overlay (Tab / Ctrl+J) -->
+                <controls:StatsOverlayControl
+                    x:Name="StatsOverlay"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Margin="18,16,0,0"
+                    Visibility="Collapsed" />
+
+                <!-- Toast Notification Banner -->
+                <Border
+                    x:Name="ToastBanner"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Top"
+                    Margin="0,16,0,0"
+                    Padding="16,8"
+                    CornerRadius="16"
+                    BorderThickness="1"
+                    BorderBrush="#33FFFFFF"
+                    Background="#DD141821"
+                    Opacity="0"
+                    IsHitTestVisible="False">
+                    <Border.OpacityTransition>
+                        <ScalarTransition Duration="0:0:0.18" />
+                    </Border.OpacityTransition>
+                    <TextBlock x:Name="ToastText" FontSize="12.5" Foreground="#F0FFFFFF" />
+                </Border>
+
+                <!-- Floating Acrylic Pill OSC (centered over video area) -->
+                <controls:FloatingOscBar
+                    x:Name="OscBar"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Bottom"
+                    Margin="20,0,20,24"
+                    Opacity="1">
+                    <controls:FloatingOscBar.OpacityTransition>
+                        <ScalarTransition Duration="0:0:0.22" />
+                    </controls:FloatingOscBar.OpacityTransition>
+                </controls:FloatingOscBar>
+            </Grid>
+
+            <!-- Column 1: Draggable Splitter between Video and YouTube Chat -->
+            <Border
+                x:Name="ChatSplitter"
+                Grid.Column="1"
+                Background="#38FFFFFF"
+                Visibility="Collapsed"
+                PointerEntered="ChatSplitter_PointerEntered"
+                PointerExited="ChatSplitter_PointerExited"
+                PointerPressed="ChatSplitter_PointerPressed"
+                PointerMoved="ChatSplitter_PointerMoved"
+                PointerReleased="ChatSplitter_PointerReleased"
+                PointerCaptureLost="ChatSplitter_PointerCaptureLost" />
+
+            <!-- Column 2: Right-Side YouTube Live Chat / Comments Panel -->
+            <controls:YouTubeChatPanel
+                x:Name="ChatPanel"
+                Grid.Column="2"
+                Visibility="Collapsed" />
+        </Grid>
+    </Grid>
+</Window>

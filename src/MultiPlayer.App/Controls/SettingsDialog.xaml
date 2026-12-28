@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ContentDialog
+    x:Class="MultiPlayer.App.Controls.SettingsDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="설정"
+    PrimaryButtonText="저장"
+    CloseButtonText="취소"
+    DefaultButton="Primary">
+
+    <ScrollViewer MaxHeight="520" Width="460">
+        <StackPanel Spacing="14" Padding="0,4,12,4">
+            <TextBlock Text="비디오 &amp; 렌더링" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
+
+            <ComboBox x:Name="HwDecodeCombo" Header="하드웨어 디코딩" HorizontalAlignment="Stretch">
+                <ComboBoxItem Tag="Auto" Content="자동 (Auto-Safe)" />
+                <ComboBoxItem Tag="D3D11Va" Content="D3D11VA" />
+                <ComboBoxItem Tag="Nvdec" Content="NVDEC (NVIDIA)" />
+                <ComboBoxItem Tag="Disabled" Content="끄기 (소프트웨어)" />
+            </ComboBox>
+
+            <ComboBox x:Name="ScalerCombo" Header="스케일러 프리셋" HorizontalAlignment="Stretch">
+                <ComboBoxItem Tag="Spline36" Content="Spline36 (균형 고화질)" />
+                <ComboBoxItem Tag="EwaLanczos" Content="EWA Lanczos (최고 선명도)" />
+                <ComboBoxItem Tag="Bilinear" Content="Bilinear (저부하)" />
+            </ComboBox>
+
+            <ComboBox x:Name="HdrCombo" Header="HDR 출력 모드" HorizontalAlignment="Stretch">
+                <ComboBoxItem Tag="AutoToneMap" Content="자동 톤매핑 (SDR 디스플레이 권장)" />
+                <ComboBoxItem Tag="Passthrough" Content="HDR 패스스루 (HDR 모니터)" />
+            </ComboBox>
+
+            <MenuFlyoutSeparator />
+            <TextBlock Text="오디오 &amp; 믹싱" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
+
+            <ComboBox x:Name="AudioOutputCombo" Header="단일 모드 오디오 출력" HorizontalAlignment="Stretch">
+                <ComboBoxItem Tag="WasapiShared" Content="WASAPI Shared (기본)" />
+                <ComboBoxItem Tag="WasapiExclusive" Content="WASAPI Exclusive (비트퍼펙트, 멀티뷰 시 자동 Shared 전환)" />
+            </ComboBox>
+
+            <ToggleSwitch x:Name="SoftLimiterToggle" Header="멀티뷰 Soft Limiter (동시 재생 클리핑 방지)" />
+            <ToggleSwitch x:Name="AutoGainToggle" Header="멀티뷰 자동 게인 보정" />
+            <ToggleSwitch x:Name="TwoPanePanToggle" Header="2분할 시 스테레오 패닝 (좌/우 셀 분리)" />
+
+            <MenuFlyoutSeparator />
+            <TextBlock Text="재생 &amp; 탐색" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
+
+            <NumberBox
+                x:Name="SeekStepBox"
+                Header="방향키 탐색 단위 (초)"
+                Minimum="1"
+                Maximum="120"
+                SpinButtonPlacementMode="Inline" />
+
+            <ToggleSwitch x:Name="ResumeToggle" Header="마지막 재생 위치 이어보기" />
+
+            <MenuFlyoutSeparator />
+            <TextBlock Text="YouTube &amp; 멀티뷰" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
+
+            <ToggleSwitch x:Name="EmbedDefaultToggle" Header="공식 WebView2 임베드를 기본 모드로 사용 (외부 배포 호환)" />
+
+            <TextBox
+                x:Name="HolodexApiKeyBox"
+                Header="Holodex API 키 (X-APIKEY, 선택)"
+                PlaceholderText="holodex.net 계정 설정에서 발급 (미입력 시 웹 모드 사용)" />
+
+            <ToggleSwitch x:Name="HolodexStartupToggle" Header="프로그램 시작 시 Holodex 화면 표시" />
+
+            <ComboBox x:Name="QualityOverrideCombo" Header="YouTube 해상도 상한" HorizontalAlignment="Stretch">
+                <ComboBoxItem Tag="Original" Content="분할 수 자동 적응 (1칸=원본/4K, 2~4칸=1080p, 5~9칸=720p/480p)" />
+                <ComboBoxItem Tag="Max1080p" Content="최대 1080p 고정" />
+                <ComboBoxItem Tag="Max720p" Content="최대 720p 고정" />
+                <ComboBoxItem Tag="Max480p" Content="최대 480p 고정" />
+            </ComboBox>
+
+            <ComboBox x:Name="LanguageCombo" Header="언어 (Language)" HorizontalAlignment="Stretch">
+                <ComboBoxItem Tag="ko-KR" Content="한국어 (기본)" />
+                <ComboBoxItem Tag="en-US" Content="English" />
+            </ComboBox>
+        </StackPanel>
+    </ScrollViewer>
+</ContentDialog>
