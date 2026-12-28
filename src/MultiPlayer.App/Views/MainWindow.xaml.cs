@@ -63,6 +63,7 @@ public sealed partial class MainWindow : Window
     private MultiViewHostControl? _multiViewHost;
     private bool _startupHolodexActive;
     private bool _startupHolodexInitialized;
+    private string _activeDexOrg = "Hololive";
     private bool _launchedWithInitialFile;
     private VideoTransformOptions _transform = new();
     private TimeSpan _audioDelay = TimeSpan.Zero;
@@ -188,17 +189,53 @@ public sealed partial class MainWindow : Window
 
     private void UpdateBackToHolodexButtonVisibility()
     {
-        // Keep [파일] + [Holodex] consistently accessible in the top-left bar;
-        // subtly highlight Holodex when currently viewing the Holodex screen.
+        // Keep [파일] + [Holodex] + [Nijidex] consistently accessible in the top-left bar;
+        // highlight whichever dex view is currently active.
+        var idleBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(34, 255, 255, 255));
+        bool isHolodexActive = _startupHolodexActive && !string.Equals(_activeDexOrg, "Nijisanji", StringComparison.OrdinalIgnoreCase);
+        bool isNijidexActive = _startupHolodexActive && string.Equals(_activeDexOrg, "Nijisanji", StringComparison.OrdinalIgnoreCase);
+
         BackToHolodexButton.Visibility = Visibility.Visible;
-        BackToHolodexButton.Background = _startupHolodexActive
-            ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(140, 40, 128, 210))
-            : new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(34, 255, 255, 255));
+        NijidexButton.Visibility = Visibility.Visible;
+
+        BackToHolodexButton.Background = isHolodexActive
+            ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(150, 40, 128, 210))
+            : idleBrush;
+        NijidexButton.Background = isNijidexActive
+            ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(155, 114, 78, 224))
+            : idleBrush;
     }
 
-    private async Task ReturnToStartupHolodexAsync()
+    private async Task ReturnToStartupHolodexAsync(string? targetOrg = null)
     {
-        if (_startupHolodexActive) return;
+        string desiredOrg = !string.IsNullOrWhiteSpace(targetOrg) ? targetOrg : _activeDexOrg;
+        string brand = string.Equals(desiredOrg, "Nijisanji", StringComparison.OrdinalIgnoreCase) ? "Nijidex" : "Holodex";
+
+        // If already on the startup dex view and simply switching between Holodex <-> Nijidex:
+        if (_startupHolodexActive)
+        {
+            if (!string.Equals(_activeDexOrg, desiredOrg, StringComparison.OrdinalIgnoreCase))
+            {
+                _activeDexOrg = desiredOrg;
+                UpdateBackToHolodexButtonVisibility();
+                if (_startupHolodexInitialized)
+                {
+                    await StartupHolodexView.SwitchOrganizationAsync(desiredOrg, $"{brand} — 방송 선택");
+                }
+                else
+                {
+                    _startupHolodexInitialized = true;
+                    await StartupHolodexView.InitializeAsync(
+                        _settings.HolodexApiKey,
+                        desiredOrg,
+                        $"{brand} — 방송 선택",
+                        showQuickMediaButtons: true,
+                        hiddenChannels: _settings.HiddenHolodexChannels,
+                        hiddenVideos: _settings.HiddenHolodexVideos);
+                }
+            }
+            return;
+        }
 
         // If a cell is temporarily maximized in Multi-View, first exit 100% zoom back to the grid.
         if (_layout.Mode == ViewMode.MultiView && _layout.MaximizedCellIndex is int maxIdx)
@@ -207,7 +244,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // Only return to the full Holodex browser screen from Single Mode.
+        // Only return to the full dex browser screen from Single Mode.
         if (_layout.Mode != ViewMode.Single) return;
 
         await SaveCurrentResumePositionAsync();
@@ -220,6 +257,7 @@ public sealed partial class MainWindow : Window
             await removed.DisposeAsync();
         }
 
+        _activeDexOrg = desiredOrg;
         _resumeSaveTimer.Stop();
         SetChatPanelVisibility(false, userInitiated: false);
         RenderCurrentStage();
@@ -230,14 +268,18 @@ public sealed partial class MainWindow : Window
             _startupHolodexInitialized = true;
             await StartupHolodexView.InitializeAsync(
                 _settings.HolodexApiKey,
-                _settings.HolodexPreferredOrg,
-                "Holodex — 방송 선택",
+                desiredOrg,
+                $"{brand} — 방송 선택",
                 showQuickMediaButtons: true,
                 hiddenChannels: _settings.HiddenHolodexChannels,
                 hiddenVideos: _settings.HiddenHolodexVideos);
         }
+        else if (!string.Equals(StartupHolodexView.CurrentOrg, desiredOrg, StringComparison.OrdinalIgnoreCase))
+        {
+            await StartupHolodexView.SwitchOrganizationAsync(desiredOrg, $"{brand} — 방송 선택");
+        }
 
-        ShowToast("Holodex 화면으로 돌아왔습니다");
+        ShowToast($"{brand} 화면으로 이동했습니다");
     }
 
     private async void TopOpenFileButton_Click(object sender, RoutedEventArgs e) =>
@@ -247,16 +289,22 @@ public sealed partial class MainWindow : Window
     {
         if (_layout.Mode == ViewMode.MultiView)
         {
-            OpenHolodexPickerWindowForCell(_layout.FocusedCellIndex);
+            OpenHolodexPickerWindowForCell(_layout.FocusedCellIndex, "Hololive");
             return;
         }
 
-        if (_startupHolodexActive)
+        await ReturnToStartupHolodexAsync("Hololive");
+    }
+
+    private async void NijidexButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_layout.Mode == ViewMode.MultiView)
         {
+            OpenHolodexPickerWindowForCell(_layout.FocusedCellIndex, "Nijisanji");
             return;
         }
 
-        await ReturnToStartupHolodexAsync();
+        await ReturnToStartupHolodexAsync("Nijisanji");
     }
 
     private IMediaPane FocusedPane => _layout.FocusedCell.Pane;
@@ -503,10 +551,12 @@ public sealed partial class MainWindow : Window
         return pane;
     }
 
-    private void OpenHolodexPickerWindowForCell(int targetCellIndex)
+    private void OpenHolodexPickerWindowForCell(int targetCellIndex, string? orgOverride = null)
     {
         if (targetCellIndex < 0 || targetCellIndex >= _layout.Cells.Count)
             return;
+
+        string org = !string.IsNullOrWhiteSpace(orgOverride) ? orgOverride : _activeDexOrg;
 
         // Reuse existing picker window if one is already open for this exact cell.
         var existing = _openHolodexWindows.FirstOrDefault(w => w.TargetCellIndex == targetCellIndex);
@@ -519,7 +569,7 @@ public sealed partial class MainWindow : Window
         var pickerWin = new HolodexPickerWindow(
             targetCellIndex,
             _settings.HolodexApiKey,
-            _settings.HolodexPreferredOrg,
+            org,
             _settings.HiddenHolodexChannels,
             _settings.HiddenHolodexVideos);
         pickerWin.StreamPicked += (_, picked) =>

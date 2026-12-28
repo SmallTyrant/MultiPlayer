@@ -27,7 +27,10 @@ public sealed partial class HolodexPickerWindow : Window
         TargetCellIndex = targetCellIndex;
         InitializeComponent();
 
-        string label = $"셀 #{targetCellIndex + 1} 방송 선택 — Holodex";
+        string brand = string.Equals(preferredOrg, "Nijisanji", StringComparison.OrdinalIgnoreCase)
+            ? "Nijidex"
+            : "Holodex";
+        string label = $"셀 #{targetCellIndex + 1} 방송 선택 — {brand}";
         Title = label;
 
         var appWindow = WindowHelper.GetAppWindow(this);

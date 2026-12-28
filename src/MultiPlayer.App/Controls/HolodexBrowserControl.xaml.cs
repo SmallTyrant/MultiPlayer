@@ -81,6 +81,39 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
         await SwitchModeAsync(useWebMode: !preferApi);
     }
 
+    public string CurrentOrg => _selectedOrg;
+
+    private static string GetWebUrlForOrg(string? org)
+    {
+        if (string.IsNullOrWhiteSpace(org) || string.Equals(org, "All", StringComparison.OrdinalIgnoreCase))
+            return HolodexHomeUrl;
+
+        return $"https://holodex.net/?org={Uri.EscapeDataString(org)}";
+    }
+
+    public async Task SwitchOrganizationAsync(string org, string headerTitle)
+    {
+        if (_disposed) return;
+
+        _selectedOrg = string.IsNullOrWhiteSpace(org) ? "Hololive" : org;
+        HeaderTitleText.Text = headerTitle;
+        SelectOrgInCombo(_selectedOrg);
+
+        if (_useWebMode)
+        {
+            await EnsureWebViewLoadedAsync();
+            if (!_disposed && HolodexWebView.CoreWebView2 is not null)
+            {
+                SetLoading(true);
+                HolodexWebView.CoreWebView2.Navigate(GetWebUrlForOrg(_selectedOrg));
+            }
+        }
+        else
+        {
+            await LoadFromApiAsync(SearchBox.Text);
+        }
+    }
+
     public void UpdateApiKey(string? apiKey)
     {
         _apiKey = apiKey?.Trim() ?? string.Empty;
@@ -488,7 +521,7 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
             };
 
             _webViewInitialized = true;
-            core.Navigate(HolodexHomeUrl);
+            core.Navigate(GetWebUrlForOrg(_selectedOrg));
         }
         finally
         {
