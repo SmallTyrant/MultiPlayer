@@ -36,6 +36,22 @@
                     VerticalAlignment="Center" />
 
                 <ToggleButton
+                    x:Name="QuickHololiveOrgButton"
+                    Content="Holodex"
+                    FontSize="11.5"
+                    Padding="9,4"
+                    CornerRadius="6"
+                    Click="QuickHololiveOrgButton_Click" />
+
+                <ToggleButton
+                    x:Name="QuickNijisanjiOrgButton"
+                    Content="Nijidex"
+                    FontSize="11.5"
+                    Padding="9,4"
+                    CornerRadius="6"
+                    Click="QuickNijisanjiOrgButton_Click" />
+
+                <ToggleButton
                     x:Name="ApiModeButton"
                     Content="API 모드"
                     FontSize="12"

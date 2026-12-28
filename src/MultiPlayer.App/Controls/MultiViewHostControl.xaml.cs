@@ -248,7 +248,7 @@ public sealed partial class MultiViewHostControl : UserControl
         leftInfo.Children.Add(titleText);
         leftInfo.Children.Add(webBadge);
 
-        var holodexBtn = CreateMiniButton("\uE774", "홀로덱스 방송 선택 (새 창)");
+        var holodexBtn = CreateMiniButton("\uE774", "방송목록 열기 (새 창)");
         holodexBtn.Click += (_, _) => CellOpenHolodexRequested?.Invoke(this, cellIndex);
 
         var urlBtn = CreateMiniButton("\uE71B", "YouTube URL 입력");

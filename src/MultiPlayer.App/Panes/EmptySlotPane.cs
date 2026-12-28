@@ -60,7 +60,7 @@ public sealed class EmptySlotPane : IMediaPaneViewHost
 
         var holodexBtn = new Button
         {
-            Content = "홀로덱스",
+            Content = "방송목록",
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             CornerRadius = new CornerRadius(14),

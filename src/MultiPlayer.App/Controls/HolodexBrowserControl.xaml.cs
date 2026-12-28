@@ -44,6 +44,7 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
 
     public event EventHandler<HolodexVideoSelectedEventArgs>? VideoSelected;
     public event EventHandler<string>? ApiKeyChanged;
+    public event EventHandler<string>? OrganizationChanged;
     public event EventHandler<HolodexHiddenChangedEventArgs>? HiddenFiltersChanged;
     public event EventHandler<FrameworkElement>? OpenSplitPickerRequested;
     public event EventHandler? OpenYouTubeUrlRequested;
@@ -63,6 +64,7 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
             _selectedOrg = preferredOrg;
             SelectOrgInCombo(_selectedOrg);
         }
+        UpdateOrgToggleButtons();
 
         if (hiddenChannels is not null || hiddenVideos is not null)
         {
@@ -91,13 +93,20 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
         return $"https://holodex.net/?org={Uri.EscapeDataString(org)}";
     }
 
-    public async Task SwitchOrganizationAsync(string org, string headerTitle)
+    public async Task SwitchOrganizationAsync(string org, string? headerTitle = null, bool notifyChange = false)
     {
         if (_disposed) return;
 
         _selectedOrg = string.IsNullOrWhiteSpace(org) ? "Hololive" : org;
-        HeaderTitleText.Text = headerTitle;
+        if (!string.IsNullOrWhiteSpace(headerTitle))
+            HeaderTitleText.Text = headerTitle;
         SelectOrgInCombo(_selectedOrg);
+        UpdateOrgToggleButtons();
+
+        if (notifyChange)
+        {
+            OrganizationChanged?.Invoke(this, _selectedOrg);
+        }
 
         if (_useWebMode)
         {
@@ -112,6 +121,14 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
         {
             await LoadFromApiAsync(SearchBox.Text);
         }
+    }
+
+    private void UpdateOrgToggleButtons()
+    {
+        bool isNiji = string.Equals(_selectedOrg, "Nijisanji", StringComparison.OrdinalIgnoreCase);
+        bool isHolo = string.Equals(_selectedOrg, "Hololive", StringComparison.OrdinalIgnoreCase);
+        QuickHololiveOrgButton.IsChecked = isHolo;
+        QuickNijisanjiOrgButton.IsChecked = isNiji;
     }
 
     public void UpdateApiKey(string? apiKey)
@@ -502,6 +519,22 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
                         await core.ExecuteScriptAsync("if (history.length > 1) history.back(); else location.href = 'https://holodex.net/';");
                     }
                     catch { }
+                    return;
+                }
+
+                // Track org query changes if user switches organization inside holodex.net web UI.
+                if (Uri.TryCreate(src, UriKind.Absolute, out var uri) &&
+                    uri.Host.EndsWith("holodex.net", StringComparison.OrdinalIgnoreCase))
+                {
+                    var orgParam = ExtractQueryParam(uri.Query, "org");
+                    if (!string.IsNullOrWhiteSpace(orgParam) &&
+                        !string.Equals(orgParam, _selectedOrg, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _selectedOrg = orgParam;
+                        SelectOrgInCombo(_selectedOrg);
+                        UpdateOrgToggleButtons();
+                        OrganizationChanged?.Invoke(this, _selectedOrg);
+                    }
                 }
             };
 
@@ -873,6 +906,36 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
         }
     }
 
+    private static string? ExtractQueryParam(string query, string key)
+    {
+        if (string.IsNullOrEmpty(query)) return null;
+        foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=');
+            if (eq <= 0) continue;
+            if (string.Equals(Uri.UnescapeDataString(pair[..eq]), key, StringComparison.OrdinalIgnoreCase))
+                return Uri.UnescapeDataString(pair[(eq + 1)..]);
+        }
+
+        return null;
+    }
+
+    private async void QuickHololiveOrgButton_Click(object sender, RoutedEventArgs e)
+    {
+        string nextTitle = HeaderTitleText.Text.Contains("셀 #", StringComparison.Ordinal)
+            ? HeaderTitleText.Text.Replace("Nijidex", "Holodex")
+            : "Holodex — 방송 선택";
+        await SwitchOrganizationAsync("Hololive", nextTitle, notifyChange: true);
+    }
+
+    private async void QuickNijisanjiOrgButton_Click(object sender, RoutedEventArgs e)
+    {
+        string nextTitle = HeaderTitleText.Text.Contains("셀 #", StringComparison.Ordinal)
+            ? HeaderTitleText.Text.Replace("Holodex", "Nijidex")
+            : "Nijidex — 방송 선택";
+        await SwitchOrganizationAsync("Nijisanji", nextTitle, notifyChange: true);
+    }
+
     private async void ApiModeButton_Click(object sender, RoutedEventArgs e) =>
         await SwitchModeAsync(useWebMode: false);
 
@@ -917,7 +980,14 @@ public sealed partial class HolodexBrowserControl : UserControl, IDisposable
     {
         if (OrgCombo.SelectedItem is ComboBoxItem item && item.Tag is string org)
         {
+            bool changed = !string.Equals(_selectedOrg, org, StringComparison.OrdinalIgnoreCase);
             _selectedOrg = org;
+            UpdateOrgToggleButtons();
+            if (IsLoaded && changed)
+            {
+                OrganizationChanged?.Invoke(this, org);
+            }
+
             if (!_useWebMode && IsLoaded)
             {
                 await LoadFromApiAsync(SearchBox.Text);

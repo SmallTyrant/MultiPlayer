@@ -15,6 +15,7 @@ public sealed partial class HolodexPickerWindow : Window
 
     public event EventHandler<(int CellIndex, HolodexVideoSelectedEventArgs Video)>? StreamPicked;
     public event EventHandler<string>? ApiKeyUpdated;
+    public event EventHandler<string>? OrganizationUpdated;
     public event EventHandler<HolodexHiddenChangedEventArgs>? HiddenFiltersUpdated;
 
     public HolodexPickerWindow(
@@ -43,6 +44,12 @@ public sealed partial class HolodexPickerWindow : Window
         };
 
         BrowserControl.ApiKeyChanged += (_, key) => ApiKeyUpdated?.Invoke(this, key);
+        BrowserControl.OrganizationChanged += (_, org) =>
+        {
+            string b = string.Equals(org, "Nijisanji", StringComparison.OrdinalIgnoreCase) ? "Nijidex" : "Holodex";
+            Title = $"셀 #{targetCellIndex + 1} 방송 선택 — {b}";
+            OrganizationUpdated?.Invoke(this, org);
+        };
         BrowserControl.HiddenFiltersChanged += (_, args) => HiddenFiltersUpdated?.Invoke(this, args);
         Closed += (_, _) => BrowserControl.Dispose();
 
@@ -60,5 +67,13 @@ public sealed partial class HolodexPickerWindow : Window
         IEnumerable<HiddenHolodexVideo> hiddenVideos)
     {
         BrowserControl.UpdateHiddenFilters(hiddenChannels, hiddenVideos);
+    }
+
+    public Task SwitchOrganizationAsync(string org)
+    {
+        string b = string.Equals(org, "Nijisanji", StringComparison.OrdinalIgnoreCase) ? "Nijidex" : "Holodex";
+        string label = $"셀 #{TargetCellIndex + 1} 방송 선택 — {b}";
+        Title = label;
+        return BrowserControl.SwitchOrganizationAsync(org, label, notifyChange: false);
     }
 }

@@ -142,6 +142,10 @@ public sealed partial class MainWindow : Window
             _settings.HolodexApiKey = key;
             await _settingsStore.SaveSettingsAsync(_settings);
         };
+        StartupHolodexView.OrganizationChanged += async (_, org) =>
+        {
+            await PersistActiveDexOrgAsync(org);
+        };
         StartupHolodexView.HiddenFiltersChanged += async (_, args) =>
         {
             await SaveAndSyncHiddenHolodexFiltersAsync(args, sourceWindow: null);
@@ -206,33 +210,45 @@ public sealed partial class MainWindow : Window
             : idleBrush;
     }
 
+    private async Task PersistActiveDexOrgAsync(string org)
+    {
+        if (string.IsNullOrWhiteSpace(org)) return;
+        _activeDexOrg = org;
+        UpdateBackToHolodexButtonVisibility();
+
+        if (!string.Equals(_settings.HolodexPreferredOrg, org, StringComparison.OrdinalIgnoreCase))
+        {
+            _settings.HolodexPreferredOrg = org;
+            await _settingsStore.SaveSettingsAsync(_settings);
+        }
+    }
+
     private async Task ReturnToStartupHolodexAsync(string? targetOrg = null)
     {
         string desiredOrg = !string.IsNullOrWhiteSpace(targetOrg) ? targetOrg : _activeDexOrg;
         string brand = string.Equals(desiredOrg, "Nijisanji", StringComparison.OrdinalIgnoreCase) ? "Nijidex" : "Holodex";
+        await PersistActiveDexOrgAsync(desiredOrg);
 
         // If already on the startup dex view and simply switching between Holodex <-> Nijidex:
         if (_startupHolodexActive)
         {
-            if (!string.Equals(_activeDexOrg, desiredOrg, StringComparison.OrdinalIgnoreCase))
+            if (_startupHolodexInitialized)
             {
-                _activeDexOrg = desiredOrg;
-                UpdateBackToHolodexButtonVisibility();
-                if (_startupHolodexInitialized)
+                if (!string.Equals(StartupHolodexView.CurrentOrg, desiredOrg, StringComparison.OrdinalIgnoreCase))
                 {
-                    await StartupHolodexView.SwitchOrganizationAsync(desiredOrg, $"{brand} — 방송 선택");
+                    await StartupHolodexView.SwitchOrganizationAsync(desiredOrg, $"{brand} — 방송 선택", notifyChange: false);
                 }
-                else
-                {
-                    _startupHolodexInitialized = true;
-                    await StartupHolodexView.InitializeAsync(
-                        _settings.HolodexApiKey,
-                        desiredOrg,
-                        $"{brand} — 방송 선택",
-                        showQuickMediaButtons: true,
-                        hiddenChannels: _settings.HiddenHolodexChannels,
-                        hiddenVideos: _settings.HiddenHolodexVideos);
-                }
+            }
+            else
+            {
+                _startupHolodexInitialized = true;
+                await StartupHolodexView.InitializeAsync(
+                    _settings.HolodexApiKey,
+                    desiredOrg,
+                    $"{brand} — 방송 선택",
+                    showQuickMediaButtons: true,
+                    hiddenChannels: _settings.HiddenHolodexChannels,
+                    hiddenVideos: _settings.HiddenHolodexVideos);
             }
             return;
         }
@@ -257,7 +273,6 @@ public sealed partial class MainWindow : Window
             await removed.DisposeAsync();
         }
 
-        _activeDexOrg = desiredOrg;
         _resumeSaveTimer.Stop();
         SetChatPanelVisibility(false, userInitiated: false);
         RenderCurrentStage();
@@ -276,7 +291,7 @@ public sealed partial class MainWindow : Window
         }
         else if (!string.Equals(StartupHolodexView.CurrentOrg, desiredOrg, StringComparison.OrdinalIgnoreCase))
         {
-            await StartupHolodexView.SwitchOrganizationAsync(desiredOrg, $"{brand} — 방송 선택");
+            await StartupHolodexView.SwitchOrganizationAsync(desiredOrg, $"{brand} — 방송 선택", notifyChange: false);
         }
 
         ShowToast($"{brand} 화면으로 이동했습니다");
@@ -287,6 +302,7 @@ public sealed partial class MainWindow : Window
 
     private async void BackToHolodexButton_Click(object sender, RoutedEventArgs e)
     {
+        await PersistActiveDexOrgAsync("Hololive");
         if (_layout.Mode == ViewMode.MultiView)
         {
             OpenHolodexPickerWindowForCell(_layout.FocusedCellIndex, "Hololive");
@@ -298,6 +314,7 @@ public sealed partial class MainWindow : Window
 
     private async void NijidexButton_Click(object sender, RoutedEventArgs e)
     {
+        await PersistActiveDexOrgAsync("Nijisanji");
         if (_layout.Mode == ViewMode.MultiView)
         {
             OpenHolodexPickerWindowForCell(_layout.FocusedCellIndex, "Nijisanji");
@@ -326,21 +343,25 @@ public sealed partial class MainWindow : Window
         _audioPolicy.EnableSoftLimiter = _settings.EnableSoftLimiter;
         _audioPolicy.EnableAutoGainInMultiView = _settings.EnableAutoGainInMultiView;
         _audioPolicy.EnableTwoPaneStereoPan = _settings.EnableTwoPaneStereoPan;
+        _activeDexOrg = string.IsNullOrWhiteSpace(_settings.HolodexPreferredOrg) ? "Hololive" : _settings.HolodexPreferredOrg;
         WindowHelper.SetAlwaysOnTop(this, _settings.AlwaysOnTop);
         UpdateAudioBadges();
 
-        // On initial startup in Single Mode with no loaded media, open the Holodex screen automatically.
+        // On initial startup in Single Mode with no loaded media, open the remembered Holodex/Nijidex screen automatically.
         if (!_launchedWithInitialFile &&
             _settings.HolodexShowOnStartup &&
             _layout.Mode == ViewMode.Single &&
             _layout.Cells[0].Pane.Kind == PaneKind.EmptySlot)
         {
+            string startupBrand = string.Equals(_activeDexOrg, "Nijisanji", StringComparison.OrdinalIgnoreCase)
+                ? "Nijidex"
+                : "Holodex";
             ShowStartupHolodex();
             _startupHolodexInitialized = true;
             await StartupHolodexView.InitializeAsync(
                 _settings.HolodexApiKey,
-                _settings.HolodexPreferredOrg,
-                "Holodex — 방송 선택",
+                _activeDexOrg,
+                $"{startupBrand} — 방송 선택",
                 showQuickMediaButtons: true,
                 hiddenChannels: _settings.HiddenHolodexChannels,
                 hiddenVideos: _settings.HiddenHolodexVideos);
@@ -562,6 +583,8 @@ public sealed partial class MainWindow : Window
         var existing = _openHolodexWindows.FirstOrDefault(w => w.TargetCellIndex == targetCellIndex);
         if (existing is not null)
         {
+            if (!string.IsNullOrWhiteSpace(orgOverride))
+                _ = existing.SwitchOrganizationAsync(orgOverride);
             existing.Activate();
             return;
         }
@@ -592,6 +615,10 @@ public sealed partial class MainWindow : Window
             _settings.HolodexApiKey = key;
             StartupHolodexView.UpdateApiKey(key);
             await _settingsStore.SaveSettingsAsync(_settings);
+        };
+        pickerWin.OrganizationUpdated += async (_, nextOrg) =>
+        {
+            await PersistActiveDexOrgAsync(nextOrg);
         };
         pickerWin.HiddenFiltersUpdated += async (_, args) =>
         {
@@ -1609,7 +1636,7 @@ public sealed partial class MainWindow : Window
         var pane = _layout.Cells[cellIndex].Pane;
         var flyout = new MenuFlyout();
 
-        var cellHolodex = new MenuFlyoutItem { Text = "이 셀에 홀로덱스 방송 넣기... (새 창)" };
+        var cellHolodex = new MenuFlyoutItem { Text = "이 셀에 방송목록에서 넣기... (새 창)" };
         cellHolodex.Click += (_, _) => OpenHolodexPickerWindowForCell(cellIndex);
         flyout.Items.Add(cellHolodex);
 
