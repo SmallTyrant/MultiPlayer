@@ -85,10 +85,30 @@ public sealed record VideoQualityOptions(
 public sealed record SubtitleStyleOptions(
     TimeSpan Delay,
     double Scale = 1.0,
-    int VerticalPositionPercent = 100,
-    string? FontFamily = null)
+    int VerticalPositionPercent = 98,
+    string? FontFamily = "Malgun Gothic",
+    int FontSize = 52,
+    bool Bold = true,
+    double BorderSizePx = 2.5,
+    double ShadowOffsetPx = 1.0,
+    string TextColorHex = "#FFFFFF",
+    string BorderColorHex = "#000000",
+    bool OpaqueBackgroundBox = false,
+    bool OverrideAssStyle = false)
 {
-    public static SubtitleStyleOptions Default => new(TimeSpan.Zero, 1.0, 100, null);
+    public static SubtitleStyleOptions Default => new(
+        Delay: TimeSpan.Zero,
+        Scale: 1.0,
+        VerticalPositionPercent: 98,
+        FontFamily: "Malgun Gothic",
+        FontSize: 52,
+        Bold: true,
+        BorderSizePx: 2.5,
+        ShadowOffsetPx: 1.0,
+        TextColorHex: "#FFFFFF",
+        BorderColorHex: "#000000",
+        OpaqueBackgroundBox: false,
+        OverrideAssStyle: false);
 }
 
 public sealed record MediaLoadOptions(

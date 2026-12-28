@@ -71,17 +71,8 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Left: Title & Badges -->
+                <!-- Left: Audio Mode Badge only (video title is centered in the top bar) -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <TextBlock
-                        x:Name="TitleText"
-                        Text="MultiPlayer"
-                        FontSize="12"
-                        MaxWidth="220"
-                        TextTrimming="CharacterEllipsis"
-                        VerticalAlignment="Center"
-                        Foreground="#D0FFFFFF" />
-
                     <Border
                         x:Name="AudioModeBadge"
                         Padding="6,2"

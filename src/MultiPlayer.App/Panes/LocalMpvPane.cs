@@ -291,6 +291,12 @@ public class LocalMpvPane : IMediaPaneViewHost
         return Task.CompletedTask;
     }
 
+    public virtual Task SetSubtitleDelayAsync(TimeSpan delay, CancellationToken ct = default)
+    {
+        if (!_disposed) Engine.SetSubtitleDelay(delay);
+        return Task.CompletedTask;
+    }
+
     public virtual Task SetAudioDelayAsync(TimeSpan delay, CancellationToken ct = default)
     {
         if (!_disposed) Engine.SetAudioDelay(delay);

@@ -27,13 +27,8 @@ public sealed partial class MainWindow : Window
 {
     private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".mkv", ".mp4", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".flv", ".wmv", ".m4v", ".mpg", ".mpeg",
+        ".mkv", ".mp4", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".mts", ".flv", ".wmv", ".m4v", ".mpg", ".mpeg", ".3gp", ".ogv",
         ".flac", ".alac", ".wav", ".dsf", ".dff", ".opus", ".aac", ".mp3", ".ogg", ".m4a"
-    };
-
-    private static readonly HashSet<string> SubtitleExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".sup", ".pgs"
     };
 
     private static readonly double[] SpeedSteps = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
@@ -70,6 +65,7 @@ public sealed partial class MainWindow : Window
     private bool _cursorHidden;
     private bool _isPointerOverOsc;
     private bool _isChatPanelVisible;
+    private bool _wasChatVisibleBeforeFullscreen;
     private bool _userManuallyHidChat;
     private double _chatPanelWidth = 380;
     private bool _isDraggingChatSplitter;
@@ -468,7 +464,7 @@ public sealed partial class MainWindow : Window
             };
             directBtn.Click += async (_, _) =>
             {
-                if (Uri.TryCreate(release.PortableZipDownloadUrl, UriKind.Absolute, out var dlUri))
+                if (IsTrustedGitHubHttpsUri(release.PortableZipDownloadUrl, out var dlUri))
                     await Launcher.LaunchUriAsync(dlUri);
             };
             contentStack.Children.Add(directBtn);
@@ -492,7 +488,7 @@ public sealed partial class MainWindow : Window
                 ? release.HtmlUrl
                 : release.PortableZipDownloadUrl ?? "https://github.com/SmallTyrant/MultiPlayer/releases";
 
-            if (Uri.TryCreate(targetUrl, UriKind.Absolute, out var uri))
+            if (IsTrustedGitHubHttpsUri(targetUrl, out var uri))
             {
                 await Launcher.LaunchUriAsync(uri);
             }
@@ -502,6 +498,24 @@ public sealed partial class MainWindow : Window
             _settings.SkippedUpdateTag = release.TagName;
             await _settingsStore.SaveSettingsAsync(_settings);
         }
+    }
+
+    private static bool IsTrustedGitHubHttpsUri(string? rawUrl, out Uri uri)
+    {
+        uri = null!;
+        if (string.IsNullOrWhiteSpace(rawUrl) || !Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsed))
+            return false;
+
+        if (!string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        bool trustedHost =
+            string.Equals(parsed.Host, "github.com", StringComparison.OrdinalIgnoreCase) ||
+            parsed.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+
+        if (!trustedHost) return false;
+        uri = parsed;
+        return true;
     }
 
     private async Task SaveAndSyncHiddenHolodexFiltersAsync(
@@ -969,7 +983,7 @@ public sealed partial class MainWindow : Window
 
         HideStartupHolodex();
 
-        if (SubtitleExtensions.Contains(Path.GetExtension(filePath)))
+        if (SubtitleLoaderService.IsSubtitleFile(filePath))
         {
             await _layout.Cells[cellIndex].Pane.AddExternalSubtitleAsync(filePath);
             ShowToast($"외부 자막 추가됨: {Path.GetFileName(filePath)}");
@@ -1005,6 +1019,13 @@ public sealed partial class MainWindow : Window
         await mpvPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
         await mpvPane.LoadAsync(source, new MediaLoadOptions(resumeAt, quality, AutoPlay: true));
         await ApplyAudioPolicyToAllPanesAsync();
+
+        // Automatically detect and attach matching same-filename subtitles (.smi, .srt, .ssa, .ass, .lrc, .vtt, etc.)
+        var matchingSubs = SubtitleLoaderService.FindMatchingSubtitles(filePath);
+        if (matchingSubs.Count > 0)
+        {
+            _ = AttachMatchingSubtitlesDelayedAsync(mpvPane, matchingSubs);
+        }
 
         if (_layout.Mode == ViewMode.Single)
         {
@@ -1096,10 +1117,31 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async Task AttachMatchingSubtitlesDelayedAsync(LocalMpvPane pane, IReadOnlyList<string> subtitlePaths)
+    {
+        try
+        {
+            // Brief wait so libmpv finishes initial file_loaded before attaching prepared external subtitles.
+            await Task.Delay(350);
+            if (pane.State == PanePlaybackState.Disposed) return;
+
+            // Load highest-priority matching subtitle (e.g., exact same filename .smi/.srt/.ssa/.lrc/.vtt)
+            // so legacy CP949 .smi/.lrc files are cleanly converted to UTF-8 and displayed immediately.
+            string primarySub = subtitlePaths[0];
+            await pane.AddExternalSubtitleAsync(primarySub);
+            await pane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
+            ShowToast($"자막 자동 로드됨: {Path.GetFileName(primarySub)}");
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("Subtitles", $"Failed to auto-load matching subtitle: {ex.Message}");
+        }
+    }
+
     private void UpdateWindowTitle()
     {
         var pane = FocusedPane;
-        bool isEmpty = pane.Kind == PaneKind.EmptySlot;
+        bool isEmpty = pane.Kind == PaneKind.EmptySlot || _startupHolodexActive;
         string title = isEmpty ? string.Empty : pane.Title;
 
         if (_layout.Mode == ViewMode.MultiView)
@@ -1112,12 +1154,18 @@ public sealed partial class MainWindow : Window
                 ? $"MultiPlayer ({_layout.Columns}×{_layout.Rows})"
                 : $"MultiPlayer ({_layout.Columns}×{_layout.Rows}) — {title}";
         }
+        else if (!string.IsNullOrWhiteSpace(title))
+        {
+            // Display active video title centered in the top bar (between left controls and right caption buttons).
+            TopTitleText.Text = title;
+            TopTitleText.Visibility = Visibility.Visible;
+            Title = $"{title} — MultiPlayer";
+        }
         else
         {
-            // Keep top-left clean in Single Mode (only show Multi-View cell label when split).
             TopTitleText.Text = string.Empty;
             TopTitleText.Visibility = Visibility.Collapsed;
-            Title = string.IsNullOrWhiteSpace(title) ? "MultiPlayer" : $"{title} — MultiPlayer";
+            Title = "MultiPlayer";
         }
     }
 
@@ -1278,7 +1326,47 @@ public sealed partial class MainWindow : Window
         bool isFull = WindowHelper.ToggleFullscreen(this);
         TitleBarRow.Height = isFull ? new GridLength(0) : new GridLength(36);
         TopTitleBar.Visibility = isFull ? Visibility.Collapsed : Visibility.Visible;
+
+        if (isFull)
+        {
+            // Fill 100% of the entire screen with video by hiding right-side chat panel while in fullscreen.
+            _wasChatVisibleBeforeFullscreen = _isChatPanelVisible;
+            if (_isChatPanelVisible)
+            {
+                SetChatPanelVisibility(false, userInitiated: false);
+            }
+        }
+        else if (_wasChatVisibleBeforeFullscreen)
+        {
+            _wasChatVisibleBeforeFullscreen = false;
+            SetChatPanelVisibility(true, userInitiated: false);
+        }
+
         UpdateOscFromFocusedPane();
+    }
+
+    private async Task AdjustSubtitleDelayAsync(int deltaMs, IMediaPane? targetPane = null)
+    {
+        var pane = targetPane ?? FocusedPane;
+        var nextDelay = _settings.SubtitleStyle.Delay + TimeSpan.FromMilliseconds(deltaMs);
+        _settings.SubtitleStyle = _settings.SubtitleStyle with { Delay = nextDelay };
+
+        // Lightweight sub-delay-only update so playback NEVER pauses or stutters during sync adjustment.
+        await pane.SetSubtitleDelayAsync(nextDelay);
+
+        double sec = nextDelay.TotalSeconds;
+        long ms = (long)Math.Round(nextDelay.TotalMilliseconds);
+        string dirLabel = ms > 0 ? "늦게" : ms < 0 ? "빠르게" : "기본";
+        string sign = sec > 0 ? "+" : "";
+        ShowToast($"자막 싱크: {sign}{sec:0.0}초 ({ms:+0;-0;0}ms · {dirLabel})");
+    }
+
+    private async Task ResetSubtitleDelayAsync(IMediaPane? targetPane = null)
+    {
+        var pane = targetPane ?? FocusedPane;
+        _settings.SubtitleStyle = _settings.SubtitleStyle with { Delay = TimeSpan.Zero };
+        await pane.SetSubtitleDelayAsync(TimeSpan.Zero);
+        ShowToast("자막 싱크: 0.0초 (기본 초기화)");
     }
 
     private async Task OpenSettingsDialogAsync()
@@ -1305,6 +1393,7 @@ public sealed partial class MainWindow : Window
         foreach (var cell in _layout.Cells)
         {
             await cell.Pane.SetVideoQualityAsync(quality);
+            await cell.Pane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
         }
 
         await ApplyAudioPolicyToAllPanesAsync();
@@ -1781,34 +1870,36 @@ public sealed partial class MainWindow : Window
             subSub.Items.Add(item);
         }
         subSub.Items.Add(new MenuFlyoutSeparator());
-        var subDelayPlus = new MenuFlyoutItem { Text = "자막 싱크 +100ms" };
-        subDelayPlus.Click += async (_, _) =>
-        {
-            _settings.SubtitleStyle = _settings.SubtitleStyle with { Delay = _settings.SubtitleStyle.Delay + TimeSpan.FromMilliseconds(100) };
-            await targetPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
-            ShowToast($"자막 싱크: {_settings.SubtitleStyle.Delay.TotalMilliseconds:0}ms");
-        };
-        var subDelayMinus = new MenuFlyoutItem { Text = "자막 싱크 -100ms" };
-        subDelayMinus.Click += async (_, _) =>
-        {
-            _settings.SubtitleStyle = _settings.SubtitleStyle with { Delay = _settings.SubtitleStyle.Delay - TimeSpan.FromMilliseconds(100) };
-            await targetPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
-            ShowToast($"자막 싱크: {_settings.SubtitleStyle.Delay.TotalMilliseconds:0}ms");
-        };
+        var subDelayPlus = new MenuFlyoutItem { Text = "자막 싱크 +100ms (>)" };
+        subDelayPlus.Click += async (_, _) => await AdjustSubtitleDelayAsync(+100, targetPane);
+        var subDelayMinus = new MenuFlyoutItem { Text = "자막 싱크 -100ms (<)" };
+        subDelayMinus.Click += async (_, _) => await AdjustSubtitleDelayAsync(-100, targetPane);
+        var subDelayPlus500 = new MenuFlyoutItem { Text = "자막 싱크 +500ms (Ctrl+>)" };
+        subDelayPlus500.Click += async (_, _) => await AdjustSubtitleDelayAsync(+500, targetPane);
+        var subDelayMinus500 = new MenuFlyoutItem { Text = "자막 싱크 -500ms (Ctrl+<)" };
+        subDelayMinus500.Click += async (_, _) => await AdjustSubtitleDelayAsync(-500, targetPane);
+        var subDelayReset = new MenuFlyoutItem { Text = "자막 싱크 초기화 (0ms)" };
+        subDelayReset.Click += async (_, _) => await ResetSubtitleDelayAsync(targetPane);
         var subBigger = new MenuFlyoutItem { Text = "자막 크기 크게" };
         subBigger.Click += async (_, _) =>
         {
-            _settings.SubtitleStyle = _settings.SubtitleStyle with { Scale = Math.Min(2.5, _settings.SubtitleStyle.Scale + 0.1) };
+            _settings.SubtitleStyle = _settings.SubtitleStyle with { FontSize = Math.Min(120, _settings.SubtitleStyle.FontSize + 4) };
             await targetPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
+            ShowToast($"자막 크기: {_settings.SubtitleStyle.FontSize}");
         };
         var subSmaller = new MenuFlyoutItem { Text = "자막 크기 작게" };
         subSmaller.Click += async (_, _) =>
         {
-            _settings.SubtitleStyle = _settings.SubtitleStyle with { Scale = Math.Max(0.5, _settings.SubtitleStyle.Scale - 0.1) };
+            _settings.SubtitleStyle = _settings.SubtitleStyle with { FontSize = Math.Max(20, _settings.SubtitleStyle.FontSize - 4) };
             await targetPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
+            ShowToast($"자막 크기: {_settings.SubtitleStyle.FontSize}");
         };
         subSub.Items.Add(subDelayPlus);
         subSub.Items.Add(subDelayMinus);
+        subSub.Items.Add(subDelayPlus500);
+        subSub.Items.Add(subDelayMinus500);
+        subSub.Items.Add(subDelayReset);
+        subSub.Items.Add(new MenuFlyoutSeparator());
         subSub.Items.Add(subBigger);
         subSub.Items.Add(subSmaller);
         flyout.Items.Add(subSub);
@@ -1911,8 +2002,15 @@ public sealed partial class MainWindow : Window
         {
             try
             {
-                FileAssociationService.RegisterAll();
-                ShowToast("동영상 확장자 연결 및 탐색기 우클릭 메뉴가 등록되었습니다.");
+                var report = FileAssociationService.RegisterAll();
+                if (report.HasWindowsLockedExtensions)
+                {
+                    ShowToast($"확장자 {report.AutoAssociatedExtensions.Count}/{report.TotalExtensions}개 자동 연결됨 (일부 Windows 잠금 확장자는 기본 앱 설정에서 확정)");
+                }
+                else
+                {
+                    ShowToast($"모든 확장자({report.TotalExtensions}개)가 MultiPlayer 및 파일 아이콘으로 자동 연결되었습니다.");
+                }
             }
             catch (Exception ex)
             {
@@ -2292,8 +2390,7 @@ public sealed partial class MainWindow : Window
         {
             if (item is StorageFile file)
             {
-                string ext = Path.GetExtension(file.Path);
-                if (SubtitleExtensions.Contains(ext)) subFiles.Add(file.Path);
+                if (SubtitleLoaderService.IsSubtitleFile(file.Path)) subFiles.Add(file.Path);
                 else videoFiles.Add(file.Path);
             }
             else if (item is StorageFolder folder)
@@ -2461,13 +2558,29 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 break;
 
-            case (VirtualKey)190: // '.'
-                await FocusedPane.StepFrameAsync(+1);
+            case (VirtualKey)190: // '.' or '>' (Shift + '.')
+                // Never pause playback while adjusting subtitle sync:
+                // '>' (Shift+.) always adjusts sync; plain '.' adjusts sync while playing, and frame-steps only when paused.
+                if (shift || FocusedPane.State == PanePlaybackState.Playing)
+                {
+                    await AdjustSubtitleDelayAsync(ctrl ? +100 : +500);
+                }
+                else
+                {
+                    await FocusedPane.StepFrameAsync(+1);
+                }
                 e.Handled = true;
                 break;
 
-            case (VirtualKey)188: // ','
-                await FocusedPane.StepFrameAsync(-1);
+            case (VirtualKey)188: // ',' or '<' (Shift + ',')
+                if (shift || FocusedPane.State == PanePlaybackState.Playing)
+                {
+                    await AdjustSubtitleDelayAsync(ctrl ? -100 : -500);
+                }
+                else
+                {
+                    await FocusedPane.StepFrameAsync(-1);
+                }
                 e.Handled = true;
                 break;
 

@@ -64,6 +64,7 @@ internal sealed class FakeMediaPane : IMediaPane
     public Task SelectSubtitleTrackAsync(int? trackId, CancellationToken ct = default) => Task.CompletedTask;
     public Task AddExternalSubtitleAsync(string filePath, CancellationToken ct = default) => Task.CompletedTask;
     public Task SetSubtitleStyleAsync(SubtitleStyleOptions style, CancellationToken ct = default) => Task.CompletedTask;
+    public Task SetSubtitleDelayAsync(TimeSpan delay, CancellationToken ct = default) => Task.CompletedTask;
     public Task SetAudioDelayAsync(TimeSpan delay, CancellationToken ct = default) => Task.CompletedTask;
     public Task ApplyAudioDirectiveAsync(AudioMixDirective directive, CancellationToken ct = default) => Task.CompletedTask;
     public Task<PlaybackStatsSnapshot> GetStatsAsync(CancellationToken ct = default) => Task.FromResult(PlaybackStatsSnapshot.Empty);
@@ -227,6 +228,101 @@ public sealed class LayoutGridModelTests
         Assert.NotNull(current);
         Assert.True(rel.ParsedVersion > current);
         Assert.False(GitHubUpdateService.ParseVersion("v1.2.0")! > rel.ParsedVersion);
+    }
+
+    [Fact]
+    public void SubtitleLoaderService_ConvertsSamiAndLrcAndFindsMatchingSubtitles()
+    {
+        const string sami = """
+        <SAMI>
+        <BODY>
+        <SYNC Start=1000><P Class=KRCC>안녕하세요<br>첫 번째 자막
+        <SYNC Start=3500><P Class=KRCC>&nbsp;
+        <SYNC Start=5000><P Class=KRCC>두 번째 자막
+        </BODY>
+        </SAMI>
+        """;
+
+        string srtFromSami = SubtitleLoaderService.ConvertSamiToSrt(sami);
+        Assert.Contains("00:00:01,000 --> 00:00:03,500", srtFromSami);
+        Assert.Contains("안녕하세요", srtFromSami);
+        Assert.Contains("첫 번째 자막", srtFromSami);
+        Assert.Contains("두 번째 자막", srtFromSami);
+
+        const string lrc = """
+        [00:02.50]첫 번째 가사
+        [00:06.25][00:12.00]반복 가사
+        """;
+        string srtFromLrc = SubtitleLoaderService.ConvertLrcToSrt(lrc);
+        Assert.Contains("00:00:02,500 --> 00:00:06,250", srtFromLrc);
+        Assert.Contains("첫 번째 가사", srtFromLrc);
+        Assert.Contains("00:00:12,000 -->", srtFromLrc);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), "multiplayer-sub-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            string videoPath = Path.Combine(tempDir, "Episode01.mkv");
+            string smiPath = Path.Combine(tempDir, "Episode01.smi");
+            string lrcPath = Path.Combine(tempDir, "Episode01.lrc");
+            File.WriteAllText(videoPath, "");
+            File.WriteAllText(smiPath, sami);
+            File.WriteAllText(lrcPath, lrc);
+
+            var matches = SubtitleLoaderService.FindMatchingSubtitles(videoPath);
+            Assert.Equal(2, matches.Count);
+            Assert.Equal(smiPath, matches[0]);
+            Assert.Equal(lrcPath, matches[1]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SubtitleLoaderService_MatchesFuzzyReleaseTagsAndSequentialEpisodeNumbers()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "multiplayer-sub-fuzzy-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+
+            // Case 1: Slight release-group typo ([Leopard-Raws] vs [Leopard-Raw]) + must NOT match Episode 02!
+            string vid01 = Path.Combine(tempDir, "[Leopard-Raws] Sample Anime - 01 RAW (MX 1280x720 x264 AAC).mp4");
+            string sub01 = Path.Combine(tempDir, "[Leopard-Raw] Sample Anime - 01 RAW (MX 1280x720 x264 AAC).SMI");
+            string sub02 = Path.Combine(tempDir, "[Leopard-Raws] Sample Anime - 02 RAW (MX 1280x720 x264 AAC).SMI");
+            File.WriteAllText(vid01, "");
+            File.WriteAllText(sub01, "<SAMI><BODY><SYNC Start=1000><P>EP1</BODY></SAMI>");
+            File.WriteAllText(sub02, "<SAMI><BODY><SYNC Start=1000><P>EP2</BODY></SAMI>");
+
+            var fuzzyMatches = SubtitleLoaderService.FindMatchingSubtitles(vid01);
+            Assert.Single(fuzzyMatches);
+            Assert.Equal(sub01, fuzzyMatches[0]);
+
+            // Case 2: Different filenames matched by episode number / sequential order in a separate folder
+            string seqDir = Path.Combine(tempDir, "seq");
+            Directory.CreateDirectory(seqDir);
+            string v1 = Path.Combine(seqDir, "Movie_Part_01.mkv");
+            string v2 = Path.Combine(seqDir, "Movie_Part_02.mkv");
+            string s1 = Path.Combine(seqDir, "KoreanSub_1.srt");
+            string s2 = Path.Combine(seqDir, "KoreanSub_2.srt");
+            File.WriteAllText(v1, "");
+            File.WriteAllText(v2, "");
+            File.WriteAllText(s1, "1\n00:00:01,000 --> 00:00:02,000\nOne");
+            File.WriteAllText(s2, "1\n00:00:01,000 --> 00:00:02,000\nTwo");
+
+            var m1 = SubtitleLoaderService.FindMatchingSubtitles(v1);
+            var m2 = SubtitleLoaderService.FindMatchingSubtitles(v2);
+            Assert.Equal(s1, m1[0]);
+            Assert.Equal(s2, m2[0]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
     }
 }
 

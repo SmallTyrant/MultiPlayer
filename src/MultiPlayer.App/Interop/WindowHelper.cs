@@ -29,6 +29,12 @@ internal static class WindowHelper
         var appWindow = GetAppWindow(window);
         appWindow.Resize(new SizeInt32(width, height));
 
+        string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "MultiPlayer.ico");
+        if (File.Exists(iconPath))
+        {
+            try { appWindow.SetIcon(iconPath); } catch { }
+        }
+
         if (AppWindowTitleBar.IsCustomizationSupported())
         {
             var tb = appWindow.TitleBar;

@@ -79,18 +79,6 @@
                     </StackPanel>
                 </Button>
 
-                <TextBlock
-                    x:Name="TopTitleText"
-                    Text=""
-                    FontSize="12.5"
-                    FontWeight="SemiBold"
-                    Foreground="#E8FFFFFF"
-                    MaxWidth="420"
-                    Margin="4,0,0,0"
-                    TextTrimming="CharacterEllipsis"
-                    VerticalAlignment="Center"
-                    IsHitTestVisible="False"
-                    Visibility="Collapsed" />
                 <Border
                     x:Name="TopModeBadge"
                     Padding="7,2"
@@ -106,7 +94,21 @@
                 </Border>
             </StackPanel>
 
-            <Border x:Name="DragRegion" Grid.Column="1" Background="Transparent" IsHitTestVisible="False" />
+            <!-- Center Drag Region + Centered Active Video Title -->
+            <Grid Grid.Column="1" Margin="8,0">
+                <Border x:Name="DragRegion" Background="Transparent" />
+                <TextBlock
+                    x:Name="TopTitleText"
+                    Text=""
+                    FontSize="12.5"
+                    FontWeight="SemiBold"
+                    Foreground="#F0FFFFFF"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    TextTrimming="CharacterEllipsis"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed" />
+            </Grid>
         </Grid>
 
         <!-- Row 1: Left Video Stage + Optional Resizable Right YouTube Chat Panel -->

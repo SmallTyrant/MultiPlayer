@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.UI.Xaml;
 using MultiPlayer.App.Views;
 using MultiPlayer.Core.Abstractions;
@@ -13,6 +14,7 @@ public partial class App : Application
 
     public App()
     {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         InitializeComponent();
 
         DataDirectory = Path.Combine(

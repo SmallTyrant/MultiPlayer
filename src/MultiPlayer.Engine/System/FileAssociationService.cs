@@ -9,14 +9,24 @@ public sealed record FileAssociationStatus(
     string? RegisteredExecutablePath,
     bool MatchesCurrentExecutable);
 
+public sealed record FileAssociationRegistrationReport(
+    int TotalExtensions,
+    IReadOnlyList<string> AutoAssociatedExtensions,
+    IReadOnlyList<string> UserChoiceLockedExtensions)
+{
+    public bool HasWindowsLockedExtensions => UserChoiceLockedExtensions.Count > 0;
+}
+
 /// <summary>
 /// Manages per-user (HKCU, no administrator elevation required) Windows file associations,
-/// Explorer "Open With" / context menu registration, and Windows 10/11 Default Apps integration.
+/// custom MediaFile.ico icons (like VLC / MPC-BE), Explorer "Open With" & context menu entries,
+/// and Windows 10/11 Default Apps integration.
 /// </summary>
 public static class FileAssociationService
 {
     public const string AppRegistryName = "MultiPlayer";
     public const string ProgId = "MultiPlayer.MediaFile";
+    private const string BackupValueName = "MultiPlayer_PrevDefault";
     private const string CapabilitiesKeyPath = @"Software\MultiPlayer\Capabilities";
     private const string ExplorerVideoShellKeyPath = @"Software\Classes\SystemFileAssociations\video\shell\OpenWithMultiPlayer";
 
@@ -43,6 +53,20 @@ public static class FileAssociationService
     public static string GetCurrentExecutablePath() =>
         Environment.ProcessPath
         ?? Path.Combine(AppContext.BaseDirectory, "MultiPlayer.App.exe");
+
+    public static string GetMediaFileIconSpec(string? executablePath = null)
+    {
+        string exePath = executablePath ?? GetCurrentExecutablePath();
+        string? dir = Path.GetDirectoryName(exePath);
+        if (!string.IsNullOrWhiteSpace(dir))
+        {
+            string mediaIco = Path.Combine(dir, "Assets", "MediaFile.ico");
+            if (File.Exists(mediaIco))
+                return $"\"{mediaIco}\",0";
+        }
+
+        return $"\"{exePath}\",0";
+    }
 
     public static string BuildOpenCommand(string exePath) => $"\"{exePath}\" \"%1\"";
 
@@ -75,32 +99,33 @@ public static class FileAssociationService
         }
     }
 
-    public static void RegisterAll(string? executablePath = null, bool includeAudio = true)
+    public static FileAssociationRegistrationReport RegisterAll(string? executablePath = null, bool includeAudio = true)
     {
         string exePath = executablePath ?? GetCurrentExecutablePath();
         string exeFileName = Path.GetFileName(exePath);
         string openCommand = BuildOpenCommand(exePath);
-        string iconValue = $"\"{exePath}\",0";
+        string appIconValue = $"\"{exePath}\",0";
+        string mediaIconValue = GetMediaFileIconSpec(exePath);
 
         var extensions = includeAudio ? AllSupportedExtensions : SupportedVideoExtensions;
 
-        // 1. ProgID definition
+        // 1. ProgID definition with dedicated MediaFile.ico icon (VLC / MPC-BE style)
         using (var progKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ProgId}"))
         {
             progKey.SetValue(null, "MultiPlayer 미디어 파일");
             progKey.SetValue("FriendlyTypeName", "MultiPlayer 미디어 파일");
             using var iconKey = progKey.CreateSubKey("DefaultIcon");
-            iconKey.SetValue(null, iconValue);
+            iconKey.SetValue(null, mediaIconValue);
             using var cmdKey = progKey.CreateSubKey(@"shell\open\command");
             cmdKey.SetValue(null, openCommand);
         }
 
-        // 2. Applications\<exe> (shows MultiPlayer cleanly in Explorer "연결 프로그램 / Open With")
+        // 2. Applications\<exe> (Explorer "연결 프로그램 / Open With")
         using (var appKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\Applications\{exeFileName}"))
         {
             appKey.SetValue("FriendlyAppName", AppRegistryName);
             using var iconKey = appKey.CreateSubKey("DefaultIcon");
-            iconKey.SetValue(null, iconValue);
+            iconKey.SetValue(null, appIconValue);
             using var openKey = appKey.CreateSubKey(@"shell\open");
             openKey.SetValue("FriendlyAppName", AppRegistryName);
             using var cmdKey = openKey.CreateSubKey("command");
@@ -113,11 +138,35 @@ public static class FileAssociationService
             }
         }
 
-        // 3. Per-extension OpenWithProgids (enables Right-Click -> 연결 프로그램 -> MultiPlayer / 기본 프로그램 변경)
+        // 3. Per-extension HKCU direct class association + OpenWithProgids
+        var autoAssociated = new List<string>();
+        var userChoiceLocked = new List<string>();
+
         foreach (string ext in extensions)
         {
-            using var openWithKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ext}\OpenWithProgids");
-            openWithKey.SetValue(ProgId, string.Empty, RegistryValueKind.String);
+            using (var extKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ext}"))
+            {
+                string? existingDefault = extKey.GetValue(null) as string;
+                if (!string.IsNullOrWhiteSpace(existingDefault) &&
+                    !string.Equals(existingDefault, ProgId, StringComparison.OrdinalIgnoreCase) &&
+                    extKey.GetValue(BackupValueName) is null)
+                {
+                    extKey.SetValue(BackupValueName, existingDefault);
+                }
+
+                // Automatically bind extensions that don't have a conflicting Windows UserChoice lock.
+                extKey.SetValue(null, ProgId);
+            }
+
+            using (var openWithKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{ext}\OpenWithProgids"))
+            {
+                openWithKey.SetValue(ProgId, string.Empty, RegistryValueKind.String);
+            }
+
+            if (IsLockedByAnotherUserChoice(ext))
+                userChoiceLocked.Add(ext);
+            else
+                autoAssociated.Add(ext);
         }
 
         // 4. Windows Default Apps RegisteredApplications + Capabilities
@@ -141,12 +190,13 @@ public static class FileAssociationService
         using (var shellKey = Registry.CurrentUser.CreateSubKey(ExplorerVideoShellKeyPath))
         {
             shellKey.SetValue(null, "MultiPlayer로 재생");
-            shellKey.SetValue("Icon", iconValue);
+            shellKey.SetValue("Icon", appIconValue);
             using var cmdKey = shellKey.CreateSubKey("command");
             cmdKey.SetValue(null, openCommand);
         }
 
         NotifyShellAssociationChanged();
+        return new FileAssociationRegistrationReport(extensions.Count, autoAssociated, userChoiceLocked);
     }
 
     public static void UnregisterAll(string? executablePath = null)
@@ -160,7 +210,7 @@ public static class FileAssociationService
         }
         catch { }
 
-        DeleteSubKeyTreeSafe($@"Software\MultiPlayer");
+        DeleteSubKeyTreeSafe(@"Software\MultiPlayer");
         DeleteSubKeyTreeSafe($@"Software\Classes\{ProgId}");
         DeleteSubKeyTreeSafe($@"Software\Classes\Applications\{exeFileName}");
         DeleteSubKeyTreeSafe(ExplorerVideoShellKeyPath);
@@ -169,6 +219,22 @@ public static class FileAssociationService
         {
             try
             {
+                using var extKey = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{ext}", writable: true);
+                if (extKey is not null)
+                {
+                    string? cur = extKey.GetValue(null) as string;
+                    if (string.Equals(cur, ProgId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? backup = extKey.GetValue(BackupValueName) as string;
+                        if (!string.IsNullOrWhiteSpace(backup))
+                            extKey.SetValue(null, backup);
+                        else
+                            extKey.DeleteValue(string.Empty, throwOnMissingValue: false);
+                    }
+
+                    extKey.DeleteValue(BackupValueName, throwOnMissingValue: false);
+                }
+
                 using var openWithKey = Registry.CurrentUser.OpenSubKey($@"Software\Classes\{ext}\OpenWithProgids", writable: true);
                 openWithKey?.DeleteValue(ProgId, throwOnMissingValue: false);
             }
@@ -180,11 +246,10 @@ public static class FileAssociationService
 
     /// <summary>
     /// Opens Windows 10/11 Default Apps Settings directly on MultiPlayer's extension list
-    /// so the user can switch default video extensions cleanly (Windows 10/11 UserChoice compliant).
+    /// for extensions locked by Windows 10/11 UserChoice protection.
     /// </summary>
     public static void OpenWindowsDefaultAppsSettings()
     {
-        // Ensure registration exists before deep-linking to registeredAppUser=MultiPlayer
         var status = GetStatus();
         if (!status.IsRegistered || !status.MatchesCurrentExecutable)
         {
@@ -221,6 +286,23 @@ public static class FileAssociationService
 
         int space = trimmed.IndexOf(' ');
         return space > 0 ? trimmed[..space] : trimmed;
+    }
+
+    private static bool IsLockedByAnotherUserChoice(string ext)
+    {
+        try
+        {
+            using var uc = Registry.CurrentUser.OpenSubKey(
+                $@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\UserChoice",
+                writable: false);
+            string? existingProgId = uc?.GetValue("ProgId") as string;
+            return !string.IsNullOrWhiteSpace(existingProgId) &&
+                   !string.Equals(existingProgId, ProgId, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void DeleteSubKeyTreeSafe(string subKeyPath)

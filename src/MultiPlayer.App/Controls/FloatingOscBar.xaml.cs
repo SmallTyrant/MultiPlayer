@@ -41,7 +41,6 @@ public sealed partial class FloatingOscBar : UserControl
     public void UpdatePlaybackState(bool isPlaying, string title, double speed, bool isFullscreen)
     {
         PlayPauseIcon.Glyph = isPlaying ? "\uE769" : "\uE768";
-        TitleText.Text = string.IsNullOrWhiteSpace(title) ? "MultiPlayer" : title;
         SpeedButton.Content = $"{speed:0.##}x";
         FullscreenIcon.Glyph = isFullscreen ? "\uE73F" : "\uE740";
     }

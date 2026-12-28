@@ -1,0 +1,81 @@
+name: Build & Signed Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Fetch pinned third-party binaries
+        shell: pwsh
+        run: pwsh -ExecutionPolicy Bypass -File .\scripts\fetch-third-party.ps1
+
+      - name: Restore & Test
+        shell: pwsh
+        run: |
+          dotnet restore MultiPlayer.sln -p:Platform=x64
+          dotnet test tests\MultiPlayer.Core.Tests\MultiPlayer.Core.Tests.csproj -p:Platform=x64 -c Debug
+
+      - name: Publish Self-Contained x64
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag -or $tag -eq "main") { $tag = "dev" }
+          $outDir = "dist\MultiPlayer-$tag-win-x64"
+          dotnet publish src\MultiPlayer.App\MultiPlayer.App.csproj -c Release -r win-x64 -p:Platform=x64 --self-contained true -o $outDir
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md $outDir\
+          Get-ChildItem $outDir -Filter *.pdb | Remove-Item -Force
+
+      - name: Authenticode Code Sign (when CODESIGN_PFX_BASE64 secret is configured)
+        shell: pwsh
+        env:
+          CODESIGN_PFX_BASE64: ${{ secrets.CODESIGN_PFX_BASE64 }}
+          CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag -or $tag -eq "main") { $tag = "dev" }
+          $outDir = "dist\MultiPlayer-$tag-win-x64"
+          if (-not [string]::IsNullOrWhiteSpace($env:CODESIGN_PFX_BASE64)) {
+            $pfxFile = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+            [IO.File]::WriteAllBytes($pfxFile, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
+            try {
+              pwsh -ExecutionPolicy Bypass -File .\scripts\sign-release.ps1 -PublishDirectory $outDir -PfxPath $pfxFile -PfxPassword $env:CODESIGN_PFX_PASSWORD
+            } finally {
+              Remove-Item -Force -ErrorAction SilentlyContinue $pfxFile
+            }
+          } else {
+            Write-Host "CODESIGN_PFX_BASE64 secret not set; skipping Authenticode signing."
+          }
+
+      - name: Package Portable ZIP & SHA256
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag -or $tag -eq "main") { $tag = "dev" }
+          $zip = "dist\MultiPlayer-$tag-win-x64-portable.zip"
+          tar.exe -a -cf $zip -C dist "MultiPlayer-$tag-win-x64"
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          "$hash  MultiPlayer-$tag-win-x64-portable.zip" | Set-Content -Encoding ascii "dist\SHA256SUMS-$tag.txt"
+
+      - name: Upload Release Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MultiPlayer-win-x64-portable
+          path: |
+            dist\*.zip
+            dist\SHA256SUMS-*.txt

@@ -5,6 +5,10 @@
     <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
     <RootNamespace>MultiPlayer.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\MultiPlayer.ico</ApplicationIcon>
+    <AssemblyTitle>MultiPlayer</AssemblyTitle>
+    <Description>Windows High-Quality Video Player (Single + YouTube Multi-View + Holodex)</Description>
+    <Copyright>Copyright (c) 2026 MultiPlayer Contributors (GPL-3.0)</Copyright>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -27,6 +31,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="Assets\MultiPlayer.ico" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Assets\MediaFile.ico" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\third_party\bin\win-x64\libmpv-2.dll" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\third_party\bin\win-x64\yt-dlp.exe" Link="yt-dlp.exe" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\third_party\versions.json" Link="versions.json" CopyToOutputDirectory="PreserveNewest" />

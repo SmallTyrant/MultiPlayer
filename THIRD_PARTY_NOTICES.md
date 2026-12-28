@@ -6,6 +6,7 @@ This repository contains original source code licensed under the **GNU General P
 
 1. **libmpv (`mpv-player/mpv`, Windows builds by `shinchiro/mpv-winbuild-cmake`)**
    - Website: https://mpv.io/ / https://github.com/shinchiro/mpv-winbuild-cmake
+   - Pinned Upstream Build & Corresponding Source / Build Scripts: https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210
    - License: **GPL-2.0-or-later / LGPL-2.1-or-later** depending on build configuration.
    - Note: Standard `shinchiro` prebuilt `libmpv-2.dll` binaries include GPL-licensed FFmpeg/codec components. Distributing prebuilt binaries bundled with GPL `libmpv-2.dll` is subject to GPLv3 terms.
 

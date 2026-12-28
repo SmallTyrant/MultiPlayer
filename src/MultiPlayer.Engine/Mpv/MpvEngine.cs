@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using MultiPlayer.Core.Abstractions;
 using MultiPlayer.Core.Models;
+using MultiPlayer.Core.Services;
 
 namespace MultiPlayer.Engine.Mpv;
 
@@ -77,7 +78,17 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
                 SetOption(handle, "input-default-bindings", "no");
                 SetOption(handle, "input-vo-keyboard", "no");
                 SetOption(handle, "ytdl", "no");
+                SetOption(handle, "config", "no");
+                SetOption(handle, "load-scripts", "no");
                 SetOption(handle, "sub-auto", "fuzzy");
+                SetOption(handle, "sub-file-paths", ".;Subs;Subtitles;sub;subtitle");
+                SetOption(handle, "sub-codepage", "utf8:cp949");
+                SetOption(handle, "sub-font", "Malgun Gothic");
+                SetOption(handle, "sub-font-size", "52");
+                SetOption(handle, "sub-bold", "yes");
+                SetOption(handle, "sub-border-size", "2.5");
+                SetOption(handle, "sub-shadow-offset", "1.0");
+                SetOption(handle, "sub-pos", "98");
                 SetOption(handle, "audio-pitch-correction", "yes");
                 SetOption(handle, "volume-max", "250");
                 SetOption(handle, "ao", "wasapi");
@@ -352,7 +363,8 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
     {
         var handle = GetValidHandle();
         if (handle is null) return;
-        MpvNative.Command(handle, "sub-add", filePath, "select");
+        string prepared = SubtitleLoaderService.PrepareSubtitleForPlayback(filePath);
+        MpvNative.Command(handle, "sub-add", prepared, "select");
     }
 
     public void ApplySubtitleStyle(SubtitleStyleOptions style)
@@ -362,11 +374,30 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
 
         MpvNative.SetPropertyDouble(handle, "sub-delay", style.Delay.TotalSeconds);
         MpvNative.SetPropertyDouble(handle, "sub-scale", Math.Clamp(style.Scale, 0.3, 3.0));
+        MpvNative.SetPropertyInt64(handle, "sub-font-size", Math.Clamp(style.FontSize, 16, 140));
+        MpvNative.SetPropertyFlag(handle, "sub-bold", style.Bold);
+        MpvNative.SetPropertyDouble(handle, "sub-border-size", Math.Clamp(style.BorderSizePx, 0.0, 12.0));
+        MpvNative.SetPropertyDouble(handle, "sub-shadow-offset", Math.Clamp(style.ShadowOffsetPx, 0.0, 10.0));
         MpvNative.SetPropertyInt64(handle, "sub-pos", Math.Clamp(style.VerticalPositionPercent, 10, 100));
+
         if (!string.IsNullOrWhiteSpace(style.FontFamily))
-        {
             MpvNative.mpv_set_property_string(handle, "sub-font", style.FontFamily);
-        }
+
+        if (!string.IsNullOrWhiteSpace(style.TextColorHex))
+            MpvNative.mpv_set_property_string(handle, "sub-color", style.TextColorHex);
+
+        if (!string.IsNullOrWhiteSpace(style.BorderColorHex))
+            MpvNative.mpv_set_property_string(handle, "sub-border-color", style.BorderColorHex);
+
+        MpvNative.mpv_set_property_string(handle, "sub-back-color", style.OpaqueBackgroundBox ? "#99000000" : "#00000000");
+        MpvNative.mpv_set_property_string(handle, "sub-ass-override", style.OverrideAssStyle ? "force" : "scale");
+    }
+
+    public void SetSubtitleDelay(TimeSpan delay)
+    {
+        var handle = GetValidHandle();
+        if (handle is null) return;
+        MpvNative.SetPropertyDouble(handle, "sub-delay", delay.TotalSeconds);
     }
 
     public void SetAudioDelay(TimeSpan delay)

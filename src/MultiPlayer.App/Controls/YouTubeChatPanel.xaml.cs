@@ -98,10 +98,12 @@ public sealed partial class YouTubeChatPanel : UserControl, IDisposable
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = true;
 
-            // Keep OAuth / chat popups inside the panel so login flows complete seamlessly.
+            // Keep OAuth / chat popups inside the panel (restrict strictly to https:// URLs).
             core.NewWindowRequested += (_, args) =>
             {
-                if (!string.IsNullOrWhiteSpace(args.Uri))
+                if (!string.IsNullOrWhiteSpace(args.Uri) &&
+                    Uri.TryCreate(args.Uri, UriKind.Absolute, out var popupUri) &&
+                    string.Equals(popupUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                 {
                     args.Handled = true;
                     core.Navigate(args.Uri);

@@ -257,6 +257,7 @@ public sealed class WebView2EmbedPane : IMediaPaneViewHost
     public Task SelectSubtitleTrackAsync(int? trackId, CancellationToken ct = default) => Task.CompletedTask;
     public Task AddExternalSubtitleAsync(string filePath, CancellationToken ct = default) => Task.CompletedTask;
     public Task SetSubtitleStyleAsync(SubtitleStyleOptions style, CancellationToken ct = default) => Task.CompletedTask;
+    public Task SetSubtitleDelayAsync(TimeSpan delay, CancellationToken ct = default) => Task.CompletedTask;
     public Task SetAudioDelayAsync(TimeSpan delay, CancellationToken ct = default) => Task.CompletedTask;
 
     public Task ApplyAudioDirectiveAsync(AudioMixDirective directive, CancellationToken ct = default)

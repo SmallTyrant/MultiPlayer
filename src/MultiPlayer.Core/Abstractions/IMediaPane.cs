@@ -66,6 +66,7 @@ public interface IMediaPane : IDisposable, IAsyncDisposable
     Task SelectSubtitleTrackAsync(int? trackId, CancellationToken ct = default);
     Task AddExternalSubtitleAsync(string filePath, CancellationToken ct = default);
     Task SetSubtitleStyleAsync(SubtitleStyleOptions style, CancellationToken ct = default);
+    Task SetSubtitleDelayAsync(TimeSpan delay, CancellationToken ct = default);
     Task SetAudioDelayAsync(TimeSpan delay, CancellationToken ct = default);
     Task ApplyAudioDirectiveAsync(AudioMixDirective directive, CancellationToken ct = default);
 

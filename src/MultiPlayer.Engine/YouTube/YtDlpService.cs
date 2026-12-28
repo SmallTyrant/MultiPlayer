@@ -72,13 +72,21 @@ public sealed class YtDlpService : IDisposable
                 $"yt-dlp.exe not found at {_ytDlpPath}");
         }
 
+        if (!YouTubeUrlParser.TryParse(youtubeUrl, out var parsed) || parsed is null)
+        {
+            return new YtDlpExtractionResult(
+                false, null, null, null, null, false,
+                YtDlpFailureKind.UnsupportedOrError,
+                "Invalid or unsupported YouTube URL.");
+        }
+
         int maxHeight = YouTubeUrlParser.DetermineAdaptiveQualityCap(activeTotalCells, manualQualityOverride);
         string formatSelector = BuildFormatSelector(maxHeight);
 
         await _concurrencyGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await RunYtDlpProcessAsync(youtubeUrl, formatSelector, ct).ConfigureAwait(false);
+            return await RunYtDlpProcessAsync(parsed.OriginalUrl, formatSelector, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -124,6 +132,7 @@ public sealed class YtDlpService : IDisposable
         psi.ArgumentList.Add("--skip-download");
         psi.ArgumentList.Add("-f");
         psi.ArgumentList.Add(formatSelector);
+        psi.ArgumentList.Add("--");
         psi.ArgumentList.Add(url);
 
         using var process = new Process { StartInfo = psi };

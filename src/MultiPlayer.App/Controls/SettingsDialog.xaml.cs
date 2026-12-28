@@ -1,5 +1,7 @@
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using MultiPlayer.Core.Models;
 using MultiPlayer.Engine.SystemIntegration;
 
@@ -19,6 +21,18 @@ public sealed partial class SettingsDialog : ContentDialog
         TwoPanePanToggle.IsOn = current.EnableTwoPaneStereoPan;
         SeekStepBox.Value = current.SeekStepSeconds;
         ResumeToggle.IsOn = current.ResumePlayback;
+
+        var sub = current.SubtitleStyle ?? SubtitleStyleOptions.Default;
+        SelectByTag(SubFontCombo, string.IsNullOrWhiteSpace(sub.FontFamily) ? "Malgun Gothic" : sub.FontFamily);
+        SubFontSizeBox.Value = Math.Clamp(sub.FontSize, 20, 120);
+        SubBorderSizeBox.Value = Math.Clamp(sub.BorderSizePx, 0, 10);
+        SubShadowBox.Value = Math.Clamp(sub.ShadowOffsetPx, 0, 8);
+        SubPosBox.Value = Math.Clamp(sub.VerticalPositionPercent, 10, 100);
+        SelectByTag(SubColorCombo, string.IsNullOrWhiteSpace(sub.TextColorHex) ? "#FFFFFF" : sub.TextColorHex);
+        SubBoldToggle.IsOn = sub.Bold;
+        SubBoxToggle.IsOn = sub.OpaqueBackgroundBox;
+        SubOverrideAssToggle.IsOn = sub.OverrideAssStyle;
+
         EmbedDefaultToggle.IsOn = current.PreferOfficialEmbedDefault;
         HolodexApiKeyBox.Text = current.HolodexApiKey;
         HolodexStartupToggle.IsOn = current.HolodexShowOnStartup;
@@ -26,7 +40,36 @@ public sealed partial class SettingsDialog : ContentDialog
         SelectByTag(QualityOverrideCombo, current.ManualYouTubeQualityOverride.ToString());
         SelectByTag(LanguageCombo, current.Language);
         RefreshAssociationStatus();
+        UpdateSubtitlePreview();
     }
+
+    private void UpdateSubtitlePreview()
+    {
+        if (SubtitlePreviewText is null || SubFontCombo is null) return;
+        string font = GetSelectedTag(SubFontCombo);
+        if (!string.IsNullOrWhiteSpace(font))
+            SubtitlePreviewText.FontFamily = new FontFamily(font);
+
+        double size = double.IsNaN(SubFontSizeBox.Value) ? 52 : SubFontSizeBox.Value;
+        SubtitlePreviewText.FontSize = Math.Clamp(size * 0.36, 12, 28);
+        SubtitlePreviewText.FontWeight = SubBoldToggle.IsOn ? FontWeights.Bold : FontWeights.Normal;
+
+        string hex = GetSelectedTag(SubColorCombo);
+        SubtitlePreviewText.Foreground = hex switch
+        {
+            "#FFEE58" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 238, 88)),
+            "#80DEEA" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 128, 222, 234)),
+            "#A5D6A7" => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 165, 214, 167)),
+            _ => new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255))
+        };
+
+        double borderPx = double.IsNaN(SubBorderSizeBox.Value) ? 2.5 : SubBorderSizeBox.Value;
+        SubtitlePreviewText.Text = $"자막 미리보기 — 테두리 {borderPx:0.#}px · {(SubBoldToggle.IsOn ? "Bold" : "Regular")}";
+    }
+
+    private void SubtitlePreview_Changed(object sender, SelectionChangedEventArgs e) => UpdateSubtitlePreview();
+    private void SubtitlePreviewNum_Changed(NumberBox sender, NumberBoxValueChangedEventArgs args) => UpdateSubtitlePreview();
+    private void SubtitlePreview_Toggled(object sender, RoutedEventArgs e) => UpdateSubtitlePreview();
 
     private void RefreshAssociationStatus()
     {
@@ -49,8 +92,19 @@ public sealed partial class SettingsDialog : ContentDialog
     {
         try
         {
-            FileAssociationService.RegisterAll();
+            var report = FileAssociationService.RegisterAll();
             RefreshAssociationStatus();
+            if (report.HasWindowsLockedExtensions)
+            {
+                string lockedSample = string.Join(", ", report.UserChoiceLockedExtensions.Take(5));
+                AssociationStatusText.Text =
+                    $"자동 등록 완료 ({report.AutoAssociatedExtensions.Count}/{report.TotalExtensions}개 즉시 연결 · 아이콘 적용됨). " +
+                    $"Windows 보안 잠금 확장자({lockedSample} 등)는 아래 'Windows 기본 앱 설정 열기'에서 1회 확정해 주세요.";
+            }
+            else
+            {
+                AssociationStatusText.Text = $"모든 확장자({report.TotalExtensions}개)가 MultiPlayer와 MediaFile 아이콘으로 자동 연결되었습니다!";
+            }
         }
         catch (Exception ex)
         {
@@ -96,6 +150,21 @@ public sealed partial class SettingsDialog : ContentDialog
         target.EnableTwoPaneStereoPan = TwoPanePanToggle.IsOn;
         target.SeekStepSeconds = (int)Math.Clamp(SeekStepBox.Value, 1, 120);
         target.ResumePlayback = ResumeToggle.IsOn;
+
+        var existingSub = target.SubtitleStyle ?? SubtitleStyleOptions.Default;
+        target.SubtitleStyle = existingSub with
+        {
+            FontFamily = string.IsNullOrWhiteSpace(GetSelectedTag(SubFontCombo)) ? "Malgun Gothic" : GetSelectedTag(SubFontCombo),
+            FontSize = double.IsNaN(SubFontSizeBox.Value) ? 52 : (int)Math.Clamp(SubFontSizeBox.Value, 20, 120),
+            Bold = SubBoldToggle.IsOn,
+            BorderSizePx = double.IsNaN(SubBorderSizeBox.Value) ? 2.5 : Math.Clamp(SubBorderSizeBox.Value, 0, 10),
+            ShadowOffsetPx = double.IsNaN(SubShadowBox.Value) ? 1.0 : Math.Clamp(SubShadowBox.Value, 0, 8),
+            VerticalPositionPercent = double.IsNaN(SubPosBox.Value) ? 98 : (int)Math.Clamp(SubPosBox.Value, 10, 100),
+            TextColorHex = string.IsNullOrWhiteSpace(GetSelectedTag(SubColorCombo)) ? "#FFFFFF" : GetSelectedTag(SubColorCombo),
+            OpaqueBackgroundBox = SubBoxToggle.IsOn,
+            OverrideAssStyle = SubOverrideAssToggle.IsOn
+        };
+
         target.PreferOfficialEmbedDefault = EmbedDefaultToggle.IsOn;
         target.HolodexApiKey = HolodexApiKeyBox.Text.Trim();
         target.HolodexShowOnStartup = HolodexStartupToggle.IsOn;

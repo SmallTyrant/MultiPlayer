@@ -36,6 +36,11 @@ public sealed partial class HolodexPickerWindow : Window
 
         var appWindow = WindowHelper.GetAppWindow(this);
         appWindow.Resize(new Windows.Graphics.SizeInt32(1100, 740));
+        string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "MultiPlayer.ico");
+        if (File.Exists(iconPath))
+        {
+            try { appWindow.SetIcon(iconPath); } catch { }
+        }
 
         BrowserControl.VideoSelected += (_, video) =>
         {

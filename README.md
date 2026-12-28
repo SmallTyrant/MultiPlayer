@@ -11,7 +11,8 @@ Windows용 심플 고화질 동영상 플레이어 (**Single Mode + YouTube Mult
 - **광범위한 포맷 & 무손실 재생:** `libmpv` (FFmpeg 기반)로 H.264, HEVC, AV1, VP9, ProRes, FFV1, MKV/MP4/MOV/AVI/WebM/TS 및 FLAC, ALAC, WAV/PCM, DSD, TrueHD, DTS-HD MA, Opus 지원
 - **D3D11 Composition 렌더링:** `vo=gpu-next` + `d3d11-output-mode=composition`을 WinUI 3 `SwapChainPanel`에 직접 바인딩하여 Airspace 충돌 없이 Acrylic 플로팅 컨트롤(OSC)과 오버레이 합성
 - **하드웨어 가속 & HDR:** D3D11VA / NVDEC / 자동 / 소프트웨어 전환, `Spline36` / `EWA Lanczos` 스케일러, HDR 자동 톤매핑 및 패스스루
-- **재생 편의 기능:** 파일/폴더/자막 드래그&드롭, 재생목록 자동 연속 재생, 동영상 확장자 연결 및 Windows 기본 앱(탐색기 우클릭 `MultiPlayer로 재생` / `연결 프로그램`) 등록·해제, 구간 탐색, 프레임 이동(`.` / `,`), 배속(`0.25x~4.0x`, 피치 보정), A-B 구간 반복(`L`), 회전/좌우 반전/비율, 무손실 PNG 스크린샷(`S`), 마지막 위치 이어보기, 항상 위, 재생 통계 HUD(`Tab` / `Ctrl+J`)
+- **자막 & 스타일 (MPC-BE 수준):** `.smi`, `.sami`, `.srt`, `.ssa`, `.ass`, `.lrc`, `.vtt`, `.sub`/`.idx`, `.sup`/`.pgs` 전 포맷 지원(동일 제목 자막 자동 로드 및 CP949/UTF-8 자동 변환), 설정에서 글꼴·굵게(Bold)·크기·테두리 두께(px)·그림자·색상·배경 박스·위치 지정, `<` / `>` 키로 실시간 자막 싱크 조절(`±100ms`, `Ctrl+<`/`>` `±500ms`)
+- **재생 편의 기능:** 파일/폴더/자막 드래그&드롭, 재생목록 자동 연속 재생, 동영상 확장자 자동 연결 및 전용 미디어 파일 아이콘(`MediaFile.ico`)·탐색기 우클릭(`MultiPlayer로 재생` / `연결 프로그램`), 구간 탐색, 프레임 이동(`.` / `,`), 배속(`0.25x~4.0x`, 피치 보정), A-B 구간 반복(`L`), 회전/좌우 반전/비율, 무손실 PNG 스크린샷(`S`), 마지막 위치 이어보기, 항상 위, 재생 통계 HUD(`Tab` / `Ctrl+J`)
 
 ### 2. 우클릭 그리드 피커 & 멀티뷰 (최대 9분할)
 - **구글 시트형 4×4 그리드 피커:** 우클릭 메뉴의 `화면 분할 ▸`에 마우스를 올리면 우측 서브 팝업으로 4×4 매트릭스가 표시됩니다(`열 × 행 ≤ 9` 자동 검증 + 하단 `직접 입력`으로 `1×5`~`9×1` 특수 비율 지원).
@@ -45,6 +46,7 @@ Windows용 심플 고화질 동영상 플레이어 (**Single Mode + YouTube Mult
 | `Space` / `Shift+Space` | 포커스 셀 재생·일시정지 / 전체 셀 재생·일시정지 |
 | `←` / `→` (`Shift` 함께) | 구간 탐색 (기본 5초 / 크게 30초) |
 | `.` / `,` | 다음 프레임 / 이전 프레임 이동 |
+| `<` / `>` (`Ctrl` 함께) | 자막 싱크 `-100ms` / `+100ms` (`±500ms`) |
 | `↑` / `↓` | 포커스 셀 볼륨 조절 (0~200%) |
 | `M` | 포커스 셀 음소거 토글 |
 | `F` / `Alt+Enter` / 더블클릭 | 전체화면 토글 |
@@ -110,4 +112,4 @@ dotnet test tests\MultiPlayer.Core.Tests\MultiPlayer.Core.Tests.csproj -p:Platfo
 
 - 본 프로젝트는 **GNU General Public License v3.0 ([LICENSE](LICENSE))** 하에 배포됩니다.
 - 서드파티 구성 요소의 라이선스 상세 정보는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)를 참고하세요.
-- **면책 고지:** 본 소프트웨어는 범용 미디어 재생 및 웹 임베드 뷰어 도구입니다. 사용자는 YouTube, Holodex 등 외부 서비스의 이용약관(ToS)과 관련 저작권법을 준수할 책임이 있으며, 필요 시 설정에서 **공식 WebView2 임베드 기본 모드**를 활성화할 수 있습니다.
+- **면책 고지:** 본 소프트웨어는 범용 미디어 재생 및 웹 임베드 뷰어 도구이며, YouTube·Google·Holodex·COVER Corp.·ANYCOLOR Inc.와 공식적인 제휴·보증·후원 관계가 없습니다. 사용자는 각 외부 서비스의 이용약관(ToS)과 관련 저작권법을 준수할 책임이 있으며, 필요 시 설정에서 **공식 WebView2 임베드 기본 모드**를 활성화할 수 있습니다.
