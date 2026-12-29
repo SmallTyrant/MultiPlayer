@@ -54,6 +54,7 @@ struct StreamSlot: Identifiable, Equatable {
     var volume: Float = 1.0
     var isMuted: Bool = false
     var isPaused: Bool = false
+    var qualityBadge: String = ""
     var errorMessage: String? = nil
 
     var hasVideo: Bool {

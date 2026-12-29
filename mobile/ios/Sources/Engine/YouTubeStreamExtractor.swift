@@ -6,11 +6,16 @@ struct ExtractedYouTubeStream {
     let channelName: String
     let isLive: Bool
     let streamURL: URL
+    let qualityHint: String
 }
 
-/// Verified 2026+ YouTube InnerTube extractor returning HTTP 200 HLS manifests for both Live & VOD:
+/// Verified 2026+ YouTube InnerTube extractor returning HTTP 200 MAX-RESOLUTION HLS manifests:
 /// - Fetches & caches YouTube `visitorData` from `/sw.js_data` (~2.8 KB)
 /// - Uses 2026+ client versions (`ANDROID 21.45.38` + `VISIONOS 0.1` + `IOS 21.45.4`)
+/// - Parses & rewrites the HLS master `.m3u8` playlist:
+///   * Muxed Live HLS: directly locks onto the highest-resolution (`1080p60` / `1080p`) variant URL!
+///   * Separate-Audio VOD/4K HLS: prunes blurry `< 1080p` variants, sorts `4K60 -> 1440p60 -> 1080p60` FIRST,
+///     keeps high-bitrate AAC (`234`), and serves via `LocalHlsManifestServer` (`127.0.0.1`).
 enum YouTubeStreamExtractor {
     private static let visionOsUA =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
@@ -29,6 +34,18 @@ enum YouTubeStreamExtractor {
     )
     private static let pageVisitorRegex = try! NSRegularExpression(
         pattern: "\"(?:VISITOR_DATA|visitorData)\"\\s*:\\s*\"([^\"]+)\"",
+        options: []
+    )
+    private static let resolutionRegex = try! NSRegularExpression(
+        pattern: "RESOLUTION=(\\d+)x(\\d+)",
+        options: []
+    )
+    private static let bandwidthRegex = try! NSRegularExpression(
+        pattern: "BANDWIDTH=(\\d+)",
+        options: []
+    )
+    private static let frameRateRegex = try! NSRegularExpression(
+        pattern: "FRAME-RATE=([0-9.]+)",
         options: []
     )
 
@@ -82,24 +99,7 @@ enum YouTubeStreamExtractor {
         let androidVer = "\(major).45.38"
         let iosVer = "\(major).45.4"
 
-        // 1. ANDROID (21.45.38+): Verified HTTP 200 1080p60 H.264+AAC HLS on 2026 live streams
-        if let androidStream = await requestClient(
-            videoId: videoId,
-            clientName: "ANDROID",
-            clientVersion: androidVer,
-            clientIdHeader: "3",
-            userAgent: "com.google.android.youtube/\(androidVer) (Linux; U; Android 16) gzip",
-            visitorData: visitorData,
-            extraClientFields: [
-                "osName": "Android",
-                "osVersion": "16",
-                "androidSdkVersion": 36
-            ]
-        ) {
-            return androidStream
-        }
-
-        // 2. VISIONOS (0.1 + visitorData): Verified HTTP 200 1080p HLS on BOTH 2026 VOD archives & Live streams
+        // 1. VISIONOS (0.1 + visitorData): Native Apple HLS up to 4K60 / 1440p60 / 1080p60 on BOTH VODs & Live!
         if let visionStream = await requestClient(
             videoId: videoId,
             clientName: "VISIONOS",
@@ -115,6 +115,23 @@ enum YouTubeStreamExtractor {
             ]
         ) {
             return visionStream
+        }
+
+        // 2. ANDROID (21.45.38+): Muxed 1080p60 H.264+AAC live HLS fallback
+        if let androidStream = await requestClient(
+            videoId: videoId,
+            clientName: "ANDROID",
+            clientVersion: androidVer,
+            clientIdHeader: "3",
+            userAgent: "com.google.android.youtube/\(androidVer) (Linux; U; Android 16) gzip",
+            visitorData: visitorData,
+            extraClientFields: [
+                "osName": "Android",
+                "osVersion": "16",
+                "androidSdkVersion": 36
+            ]
+        ) {
+            return androidStream
         }
 
         // 3. IOS (21.45.4+): Backup HLS & progressive MP4
@@ -135,7 +152,7 @@ enum YouTubeStreamExtractor {
             return iosStream
         }
 
-        // Retry VISIONOS once with fresh watch-page visitorData if cached token was stale
+        // Retry VISIONOS once with fresh watch-page visitorData if cached token expired
         if let fresh = await fetchVisitorDataFromWatchPage(videoId: videoId), fresh != visitorData {
             await visitorCache.set(fresh)
             if let visionRetry = await requestClient(
@@ -273,12 +290,14 @@ enum YouTubeStreamExtractor {
 
             if let hlsString = streamingData["hlsManifestUrl"] as? String,
                let hlsURL = URL(string: hlsString) {
+                let optimized = await optimizeHlsForMaxResolution(masterURL: hlsURL, userAgent: userAgent)
                 return ExtractedYouTubeStream(
                     videoId: videoId,
                     title: title,
                     channelName: channelName,
                     isLive: isLive,
-                    streamURL: hlsURL
+                    streamURL: optimized.url,
+                    qualityHint: optimized.qualityLabel
                 )
             }
 
@@ -299,12 +318,14 @@ enum YouTubeStreamExtractor {
                     }
                 }
                 if let url = bestURL {
+                    let label = bestHeight > 0 ? "\(bestHeight)p" : "HD"
                     return ExtractedYouTubeStream(
                         videoId: videoId,
                         title: title,
                         channelName: channelName,
                         isLive: isLive,
-                        streamURL: url
+                        streamURL: url,
+                        qualityHint: label
                     )
                 }
             }
@@ -313,5 +334,222 @@ enum YouTubeStreamExtractor {
         }
 
         return nil
+    }
+
+    private struct HlsVariantEntry {
+        let infoLine: String
+        let uriLine: String
+        let width: Int
+        let height: Int
+        let frameRate: Double
+        let bandwidth: Int
+        let isAvc: Bool
+        let isHdr: Bool
+
+        var pixels: Int { width * height }
+        var shortEdge: Int { min(width, height) > 0 ? min(width, height) : height }
+    }
+
+    /// Rewrites or directly selects the highest-resolution HLS variant so `AVPlayer` never starts
+    /// at YouTube's default 144p/240p first entry or downscales due to small split-pane bounds.
+    private static func optimizeHlsForMaxResolution(
+        masterURL: URL,
+        userAgent: String
+    ) async -> (url: URL, qualityLabel: String) {
+        var req = URLRequest(url: masterURL)
+        req.timeoutInterval = 8
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let text = String(data: data, encoding: .utf8) else {
+            return (masterURL, "AUTO")
+        }
+
+        let rawLines = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+
+        var headerLines: [String] = []
+        var mediaLines: [String] = []
+        var variants: [HlsVariantEntry] = []
+        var hasExternalAudio = false
+
+        var idx = 0
+        while idx < rawLines.count {
+            let line = rawLines[idx].trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                idx += 1
+                continue
+            }
+            if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                let info = line
+                var uri = ""
+                var nextIdx = idx + 1
+                while nextIdx < rawLines.count {
+                    let candidate = rawLines[nextIdx].trimmingCharacters(in: .whitespaces)
+                    if !candidate.isEmpty && !candidate.hasPrefix("#") {
+                        uri = candidate
+                        break
+                    }
+                    nextIdx += 1
+                }
+                if !uri.isEmpty {
+                    let (w, h) = parseResolution(info)
+                    let bw = parseBandwidth(info)
+                    let fps = parseFrameRate(info)
+                    let isAvc = info.lowercased().contains("avc1")
+                    let isHdr = info.contains("VIDEO-RANGE=PQ") || info.contains("VIDEO-RANGE=HLG")
+                    variants.append(
+                        HlsVariantEntry(
+                            infoLine: info,
+                            uriLine: uri,
+                            width: w,
+                            height: h,
+                            frameRate: fps,
+                            bandwidth: bw,
+                            isAvc: isAvc,
+                            isHdr: isHdr
+                        )
+                    )
+                    idx = nextIdx + 1
+                    continue
+                }
+            } else if line.hasPrefix("#EXT-X-MEDIA:") {
+                if line.contains("TYPE=AUDIO") {
+                    hasExternalAudio = true
+                }
+                mediaLines.append(line)
+            } else if line.hasPrefix("#EXT") {
+                headerLines.append(line)
+            }
+            idx += 1
+        }
+
+        guard !variants.isEmpty else {
+            return (masterURL, "AUTO")
+        }
+
+        // Sort highest quality FIRST:
+        // 1. Resolution (4K -> 1440p -> 1080p -> 720p)
+        // 2. Frame rate (60fps -> 30fps)
+        // 3. SDR before PQ at identical resolution (avoids multi-pane HDR tone-map washout while keeping 4K/1440p SDR)
+        // 4. Bandwidth descending
+        let sorted = variants.sorted { a, b in
+            if a.pixels != b.pixels { return a.pixels > b.pixels }
+            if Int(a.frameRate) != Int(b.frameRate) { return a.frameRate > b.frameRate }
+            if a.isHdr != b.isHdr { return !a.isHdr }
+            return a.bandwidth > b.bandwidth
+        }
+
+        let top = sorted[0]
+        let topLabel = formatQualityLabel(height: top.shortEdge, fps: top.frameRate)
+
+        // Case 1: Muxed HLS (no external #EXT-X-MEDIA:TYPE=AUDIO — e.g. ANDROID 21.45 Live streams!).
+        // Directly returning the highest-resolution muxed variant URL locks AVPlayer to 1080p60 from Frame 1!
+        if !hasExternalAudio {
+            let bestMuxed = sorted.first(where: { $0.isAvc }) ?? top
+            if let directURL = URL(string: bestMuxed.uriLine) {
+                let label = formatQualityLabel(height: bestMuxed.shortEdge, fps: bestMuxed.frameRate)
+                return (directURL, label)
+            }
+        }
+
+        // Case 2: Separate-Audio HLS (#EXT-X-MEDIA:TYPE=AUDIO — e.g. VISIONOS VODs up to 4K60 / 1440p60 / 1080p60!).
+        // Prune all blurry < 1080p variants when >= 1080p exists (keeping top high-res tiers + top avc1 1080p60
+        // for 100% hardware compatibility on all iPhones/iPads, plus 1 emergency 720p avc1 fallback at the end).
+        let maxShortEdge = sorted.map(\.shortEdge).max() ?? 0
+        let minAllowedEdge: Int
+        if maxShortEdge >= 1080 {
+            minAllowedEdge = 1080
+        } else if maxShortEdge >= 720 {
+            minAllowedEdge = 720
+        } else {
+            minAllowedEdge = 0
+        }
+
+        var filtered = sorted.filter { $0.shortEdge >= minAllowedEdge }
+        // Ensure at least one avc1 (H.264) high-res variant is included for older iOS hardware decoders
+        if !filtered.contains(where: { $0.isAvc }),
+           let bestAvc = sorted.first(where: { $0.isAvc }) {
+            filtered.append(bestAvc)
+        }
+        // Optional single 720p avc1 safety net at the very bottom only
+        if minAllowedEdge >= 1080,
+           let safety720 = sorted.first(where: { $0.isAvc && $0.shortEdge == 720 }) {
+            filtered.append(safety720)
+        }
+        if filtered.isEmpty {
+            filtered = sorted
+        }
+
+        var out: [String] = []
+        if headerLines.isEmpty {
+            out.append("#EXTM3U")
+        } else {
+            out.append(contentsOf: headerLines)
+        }
+        out.append(contentsOf: mediaLines)
+        for v in filtered {
+            out.append(v.infoLine)
+            out.append(v.uriLine)
+        }
+
+        let rewritten = out.joined(separator: "\n") + "\n"
+        if let localURL = LocalHlsManifestServer.shared.register(manifestText: rewritten) {
+            return (localURL, topLabel)
+        }
+
+        return (masterURL, topLabel)
+    }
+
+    private static func formatQualityLabel(height: Int, fps: Double) -> String {
+        let base: String
+        if height >= 2160 {
+            base = "4K"
+        } else if height >= 1440 {
+            base = "1440p"
+        } else if height > 0 {
+            base = "\(height)p"
+        } else {
+            return "HD"
+        }
+        if fps >= 50 {
+            return base == "4K" ? "4K60" : "\(base)60"
+        }
+        return base
+    }
+
+    private static func parseResolution(_ line: String) -> (Int, Int) {
+        let range = NSRange(line.startIndex..<line.endIndex, in: line)
+        guard let m = resolutionRegex.firstMatch(in: line, options: [], range: range),
+              let r1 = Range(m.range(at: 1), in: line),
+              let r2 = Range(m.range(at: 2), in: line),
+              let w = Int(line[r1]),
+              let h = Int(line[r2]) else {
+            return (0, 0)
+        }
+        return (w, h)
+    }
+
+    private static func parseBandwidth(_ line: String) -> Int {
+        let range = NSRange(line.startIndex..<line.endIndex, in: line)
+        guard let m = bandwidthRegex.firstMatch(in: line, options: [], range: range),
+              let r1 = Range(m.range(at: 1), in: line),
+              let bw = Int(line[r1]) else {
+            return 0
+        }
+        return bw
+    }
+
+    private static func parseFrameRate(_ line: String) -> Double {
+        let range = NSRange(line.startIndex..<line.endIndex, in: line)
+        guard let m = frameRateRegex.firstMatch(in: line, options: [], range: range),
+              let r1 = Range(m.range(at: 1), in: line),
+              let fps = Double(line[r1]) else {
+            return 30.0
+        }
+        return fps
     }
 }

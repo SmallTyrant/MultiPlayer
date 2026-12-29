@@ -21,6 +21,11 @@ final class MultiViewStore: ObservableObject {
     init() {
         let savedRaw = UserDefaults.standard.string(forKey: "multiplayer_preferred_org")
         self.preferredOrg = HolodexOrg(rawValue: savedRaw ?? "") ?? .hololive
+        self.playerPool.onResolutionChanged = { [weak self] slotId, label in
+            self?.updateSlot(slotId) { slot in
+                slot.qualityBadge = label
+            }
+        }
     }
 
     func updateFormFactor(_ newFactor: MobileFormFactor) {
@@ -81,6 +86,7 @@ final class MultiViewStore: ObservableObject {
             slot.videoId = videoId
             slot.title = (titleHint?.isEmpty == false ? titleHint! : videoId)
             slot.channelName = ""
+            slot.qualityBadge = ""
             slot.mode = .loading
             slot.isPaused = false
             slot.errorMessage = nil
@@ -100,6 +106,7 @@ final class MultiViewStore: ObservableObject {
                     slot.title = stream.title
                     slot.channelName = stream.channelName
                     slot.isLive = stream.isLive
+                    slot.qualityBadge = stream.qualityHint
                     slot.mode = .nativeAvPlayer
                     slot.errorMessage = nil
                 }
@@ -137,6 +144,7 @@ final class MultiViewStore: ObservableObject {
             slot.videoId = nil
             slot.title = ""
             slot.channelName = ""
+            slot.qualityBadge = ""
             slot.mode = .empty
             slot.isPaused = false
             slot.errorMessage = nil

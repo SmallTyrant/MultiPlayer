@@ -130,7 +130,7 @@ private fun CompactModernTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-            val verText = remember { "v1.1.0" }
+            val verText = remember { "v1.1.1" }
             Text(
                 text = "MultiPlayer $verText",
                 color = AccentCyan,

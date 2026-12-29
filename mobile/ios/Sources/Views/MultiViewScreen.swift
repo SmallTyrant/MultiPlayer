@@ -67,8 +67,8 @@ struct MultiViewScreen: View {
                 Circle()
                     .fill(accentCyan)
                     .frame(width: 8, height: 8)
-                Text("MultiPlayer")
-                    .font(.system(size: 15, weight: .bold))
+                Text("MultiPlayer v1.1.1")
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundColor(.white)
             }
 

@@ -49,6 +49,37 @@ struct VideoPaneCard: View {
                 }
                 if showControls {
                     controlsOverlay
+                } else {
+                    // Always-accessible 1-tap slim Chat pill when overlay is hidden
+                    VStack {
+                        HStack {
+                            if !slot.qualityBadge.isEmpty {
+                                Text(slot.qualityBadge)
+                                    .font(.system(size: 9, weight: .heavy))
+                                    .foregroundColor(accentCyan)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .background(Color.black.opacity(0.60))
+                                    .clipShape(Capsule())
+                            }
+                            Spacer()
+                            Button(action: onOpenChat) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "bubble.left.and.bubble.right.fill")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text("채팅")
+                                        .font(.system(size: 11, weight: .bold))
+                                }
+                                .foregroundColor(isChatTarget ? .black : .white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(isChatTarget ? accentCyan : Color.black.opacity(0.62))
+                                .clipShape(Capsule())
+                            }
+                        }
+                        .padding(8)
+                        Spacer()
+                    }
                 }
 
             case .webViewFallback:
@@ -156,6 +187,17 @@ struct VideoPaneCard: View {
                     .padding(.vertical, 2)
                     .background(isChatTarget ? accentCyan : Color.white.opacity(0.82))
                     .clipShape(Capsule())
+
+                if !slot.qualityBadge.isEmpty && slot.mode == .nativeAvPlayer {
+                    Text(slot.qualityBadge)
+                        .font(.system(size: 9, weight: .heavy))
+                        .foregroundColor(accentCyan)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.65))
+                        .overlay(Capsule().stroke(accentCyan.opacity(0.6), lineWidth: 0.8))
+                        .clipShape(Capsule())
+                }
 
                 if slot.mode == .webViewFallback {
                     Text("WEB")
@@ -325,6 +367,8 @@ struct AVPlayerSurfaceView: UIViewRepresentable {
     func makeUIView(context: Context) -> PlayerContainerUIView {
         let view = PlayerContainerUIView()
         view.backgroundColor = .black
+        view.contentScaleFactor = UIScreen.main.scale
+        view.playerLayer.contentsScale = UIScreen.main.scale
         view.playerLayer.videoGravity = .resizeAspect
         view.playerLayer.player = player
         return view

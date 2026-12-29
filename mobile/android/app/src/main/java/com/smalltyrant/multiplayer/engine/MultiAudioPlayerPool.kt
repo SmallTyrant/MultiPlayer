@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 
 /**
  * Manages up to 4 simultaneous Media3 ExoPlayer instances.
@@ -60,9 +61,15 @@ class MultiAudioPlayerPool(private val appContext: Context) {
                 )
                 .build()
 
+            val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
+                // Start immediately at max resolution (1080p60/1440p/4K) instead of conservative 480p initial estimate
+                .setInitialBitrateEstimate(20_000_000L)
+                .build()
+
             ExoPlayer.Builder(appContext, renderersFactory)
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
+                .setBandwidthMeter(bandwidthMeter)
                 // Critical: disable per-player exclusive AudioFocus so multiple broadcasts mix simultaneously!
                 .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ false)
                 .setHandleAudioBecomingNoisy(false)
