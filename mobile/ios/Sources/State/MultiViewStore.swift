@@ -6,9 +6,10 @@ import AVFoundation
 final class MultiViewStore: ObservableObject {
     @Published var formFactor: MobileFormFactor = .barPhone
     @Published var splitCount: Int = 1
-    @Published var slots: [StreamSlot] = (0..<4).map { StreamSlot(id: $0) }
+    @Published var slots: [StreamSlot] = (0..<9).map { StreamSlot(id: $0) }
     @Published var activeChatSlotId: Int? = nil
     @Published var chatTabMode: ChatTabMode = .liveChat
+    @Published var chatFontSizePx: Int
     @Published var soloSlotId: Int? = nil
     @Published var preferredOrg: HolodexOrg
     @Published var pickerTargetSlotId: Int? = nil
@@ -17,15 +18,26 @@ final class MultiViewStore: ObservableObject {
     let playerPool = MultiAudioPlayerPool()
     private var loadTasks: [Int: Task<Void, Never>] = [:]
     private let orgDefaultsKey = "multiplayer_preferred_org"
+    private let chatFontDefaultsKey = "multiplayer_chat_font_px"
 
     init() {
         let savedRaw = UserDefaults.standard.string(forKey: "multiplayer_preferred_org")
         self.preferredOrg = HolodexOrg(rawValue: savedRaw ?? "") ?? .hololive
+
+        let savedFont = UserDefaults.standard.integer(forKey: "multiplayer_chat_font_px")
+        self.chatFontSizePx = (12...26).contains(savedFont) ? savedFont : 16
+
         self.playerPool.onResolutionChanged = { [weak self] slotId, label in
             self?.updateSlot(slotId) { slot in
                 slot.qualityBadge = label
             }
         }
+    }
+
+    func adjustChatFontSize(delta: Int) {
+        let next = max(12, min(26, chatFontSizePx + delta))
+        chatFontSizePx = next
+        UserDefaults.standard.set(next, forKey: chatFontDefaultsKey)
     }
 
     func updateFormFactor(_ newFactor: MobileFormFactor) {
@@ -34,9 +46,6 @@ final class MultiViewStore: ObservableObject {
         if splitCount > newFactor.maxPanes {
             setSplitCount(newFactor.maxPanes)
         }
-        if newFactor == .tabletOrFold, splitCount < 4, activeChatSlotId == nil {
-            activeChatSlotId = firstActiveVideoSlotId()
-        }
     }
 
     func setSplitCount(_ count: Int) {
@@ -44,14 +53,11 @@ final class MultiViewStore: ObservableObject {
         splitCount = clamped
 
         // Stop any slots outside the visible range so hidden slots do not play unexpectedly
-        for slotId in clamped..<4 {
+        for slotId in clamped..<slots.count {
             clearSlot(slotId)
         }
 
         if let chatId = activeChatSlotId, chatId >= clamped {
-            activeChatSlotId = formFactor == .tabletOrFold && clamped < 4 ? firstActiveVideoSlotId() : nil
-        }
-        if formFactor == .tabletOrFold, clamped < 4, activeChatSlotId == nil {
             activeChatSlotId = firstActiveVideoSlotId()
         }
         applyAudioMix()
@@ -90,10 +96,6 @@ final class MultiViewStore: ObservableObject {
             slot.mode = .loading
             slot.isPaused = false
             slot.errorMessage = nil
-        }
-
-        if formFactor == .tabletOrFold, splitCount < 4, activeChatSlotId == nil {
-            activeChatSlotId = slotId
         }
 
         let task = Task { [weak self] in
@@ -153,11 +155,7 @@ final class MultiViewStore: ObservableObject {
             soloSlotId = nil
         }
         if activeChatSlotId == slotId {
-            if formFactor == .tabletOrFold && splitCount < 4 {
-                activeChatSlotId = firstActiveVideoSlotId()
-            } else {
-                activeChatSlotId = nil
-            }
+            activeChatSlotId = firstActiveVideoSlotId()
         }
         applyAudioMix()
     }
@@ -165,22 +163,17 @@ final class MultiViewStore: ObservableObject {
     /// Opens chat for the requested slot.
     /// - Bar phone: moves that slot to the Top pane (even if it was Bottom), shows Chat in Bottom half.
     ///   Crucially, does NOT pause/mute any slot's audio!
-    /// - Fold/Tablet: switches the chat target in the empty space (1-3 splits) or docked panel (4 splits).
+    /// - iPad / Tablet:
+    ///   * If any grid slot / grid cell is empty (e.g. 9-split with 8 videos playing), displays Chat inside that empty cell!
+    ///   * If all slots are playing (e.g. all 9 of 9 playing), displays Chat in the wide Right Docked Panel!
     func openChat(for slotId: Int) {
         guard slots[safe: slotId]?.hasVideo == true else { return }
-        if activeChatSlotId == slotId && formFactor == .barPhone {
-            // Already chatting on this slot -> keep open (user closes via X)
-            return
-        }
         activeChatSlotId = slotId
         if let isLive = slots[safe: slotId]?.isLive {
             chatTabMode = isLive ? .liveChat : .comments
         }
     }
 
-    /// Closes chat.
-    /// - Bar phone: returns the swapped bottom video back to the bottom slot without interrupting audio.
-    /// - Fold/Tablet 4-split: closes the docked right chat panel.
     func closeChat() {
         activeChatSlotId = nil
     }
@@ -221,17 +214,13 @@ final class MultiViewStore: ObservableObject {
         playerPool.setPlaying(slotId: slotId, shouldPlay: !newPaused)
     }
 
-    func resolvedChatSlot() -> StreamSlot? {
-        if let chatId = activeChatSlotId,
-           let slot = slots[safe: chatId],
-           slot.hasVideo {
-            return slot
+    func activeChatSlot() -> StreamSlot? {
+        guard let chatId = activeChatSlotId,
+              let slot = slots[safe: chatId],
+              slot.hasVideo else {
+            return nil
         }
-        if formFactor == .tabletOrFold && splitCount < 4,
-           let firstId = firstActiveVideoSlotId() {
-            return slots[safe: firstId]
-        }
-        return nil
+        return slot
     }
 
     func firstActiveVideoSlotId() -> Int? {

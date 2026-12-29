@@ -78,7 +78,7 @@ struct SettingsSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("• 바형 iPhone: 최대 2분할(상/하) 동시 재생 및 동시 음성 믹싱")
                         Text("• 채팅 모드: 하단 방송의 '채팅' 클릭 시 영상이 상단으로 이동하며, × 버튼으로 닫으면 하단으로 복귀 (모든 방송 음성 유지)")
-                        Text("• iPad / 대화면: 최대 4분할(2×2) 지원, 1~3분할 시 빈 공간에 채팅창 자동 노출")
+                        Text("• iPad / 대화면: 최대 9분할(3×3) 지원 — 빈 슬롯이 있으면 빈 칸에 채팅창 노출, 모든 칸 재생 중이면 우측 도킹 채팅 패널 노출 (A-/A+ 글자 크기 조절 지원)")
                         Text("• 모바일 전용: YouTube / Holodex / Nijidex 스트리밍 전용 (로컬 파일 재생 제외)")
                     }
                     .font(.system(size: 12))

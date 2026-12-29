@@ -121,13 +121,15 @@ struct VideoPaneCard: View {
             Button(action: onOpenPicker) {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles.tv")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("방송목록 / YouTube 열기")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("방송목록 / YouTube")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.78)
                 }
                 .foregroundColor(.black)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 8)
                 .background(accentCyan)
                 .clipShape(Capsule())
             }
@@ -337,9 +339,11 @@ struct VideoPaneCard: View {
                             .font(.system(size: 11, weight: .semibold))
                         Text(showChatBadge && isChatTarget ? "채팅 중" : "채팅")
                             .font(.system(size: 11, weight: .bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                     .foregroundColor(isChatTarget ? .black : .white)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 10)
                     .frame(height: 28)
                     .background(isChatTarget ? accentCyan : Color.blue.opacity(0.85))
                     .clipShape(Capsule())

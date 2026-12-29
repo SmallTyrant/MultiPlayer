@@ -11,15 +11,16 @@ struct MultiViewScreen: View {
     var body: some View {
         GeometryReader { geo in
             let isLargeScreen = geo.size.width >= 600 || horizontalSizeClass == .regular
+            let isPortrait = geo.size.height > geo.size.width
             let detectedFactor: MobileFormFactor = isLargeScreen ? .tabletOrFold : .barPhone
 
             VStack(spacing: 8) {
-                topHeaderBar(maxPanes: detectedFactor.maxPanes)
+                topHeaderBar(maxPanes: detectedFactor.maxPanes, isLargeScreen: isLargeScreen)
 
                 if detectedFactor == .barPhone {
                     barPhoneContent
                 } else {
-                    tabletOrFoldContent
+                    tabletOrFoldContent(containerSize: geo.size, isPortrait: isPortrait)
                 }
             }
             .padding(.horizontal, 8)
@@ -61,35 +62,58 @@ struct MultiViewScreen: View {
 
     // MARK: - Top Modern Header Bar
 
-    private func topHeaderBar(maxPanes: Int) -> some View {
+    private func topHeaderBar(maxPanes: Int, isLargeScreen: Bool) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(accentCyan)
                     .frame(width: 8, height: 8)
-                Text("MultiPlayer v1.1.1")
+                Text("MultiPlayer v1.1.2")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(.white)
+                    .lineLimit(1)
             }
 
             Spacer(minLength: 4)
 
-            // Split Count Segmented Chips (Bar: 1~2, Fold/iPad: 1~4)
-            HStack(spacing: 4) {
-                ForEach(1...maxPanes, id: \.self) { count in
-                    Button(action: { store.setSplitCount(count) }) {
-                        Text("\(count)분할")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(store.splitCount == count ? .black : .white.opacity(0.8))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(store.splitCount == count ? accentCyan : Color.white.opacity(0.09))
-                            .clipShape(Capsule())
+            // Split Count Chips:
+            // - Bar iPhone: 1분할, 2분할
+            // - iPad: 1 ~ 9 분할 pills (compact numbered chips so all 9 splits are 1-tap!)
+            if isLargeScreen {
+                HStack(spacing: 4) {
+                    Text("분할")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.65))
+                        .padding(.trailing, 2)
+
+                    ForEach(1...maxPanes, id: \.self) { count in
+                        Button(action: { store.setSplitCount(count) }) {
+                            Text("\(count)")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundColor(store.splitCount == count ? .black : .white.opacity(0.85))
+                                .frame(width: 27, height: 26)
+                                .background(store.splitCount == count ? accentCyan : Color.white.opacity(0.09))
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 4) {
+                    ForEach(1...maxPanes, id: \.self) { count in
+                        Button(action: { store.setSplitCount(count) }) {
+                            Text("\(count)분할")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(store.splitCount == count ? .black : .white.opacity(0.8))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(store.splitCount == count ? accentCyan : Color.white.opacity(0.09))
+                                .clipShape(Capsule())
+                        }
                     }
                 }
             }
 
-            // Quick Holodex/Nijidex picker for first empty or slot 0
+            // Quick Holodex/Nijidex picker for first empty slot (or slot 0)
             Button(action: {
                 let target = (0..<store.splitCount).first { !store.slots[$0].hasVideo } ?? 0
                 store.openPicker(for: target)
@@ -123,13 +147,8 @@ struct MultiViewScreen: View {
 
     @ViewBuilder
     private var barPhoneContent: some View {
-        if let chatSlotId = store.activeChatSlotId,
-           let chatSlot = store.slots[safe: chatSlotId],
-           chatSlot.hasVideo {
-            // Chat mode on Bar phone:
-            // - Selected video (whether slot 0 OR bottom slot 1!) moves to the TOP slot
-            // - Bottom half displays the Live Chat / Comments panel
-            // - The other slot's AVPlayer stays active in MultiAudioPlayerPool so BOTH audios play!
+        if let chatSlot = store.activeChatSlot() {
+            let chatSlotId = chatSlot.id
             VStack(spacing: 8) {
                 if store.splitCount == 2 {
                     let otherId = chatSlotId == 0 ? 1 : 0
@@ -164,7 +183,9 @@ struct MultiViewScreen: View {
                         YouTubeChatPanel(
                             slot: chatSlot,
                             tabMode: $store.chatTabMode,
+                            fontSizePx: store.chatFontSizePx,
                             showCloseButton: true,
+                            onAdjustFontSize: { store.adjustChatFontSize(delta: $0) },
                             onClose: { store.closeChat() },
                             onOpenSettings: { store.isSettingsPresented = true }
                         )
@@ -173,7 +194,6 @@ struct MultiViewScreen: View {
                 }
             }
         } else {
-            // Normal Bar phone view (1 full pane or 2 vertical panes Top/Bottom)
             VStack(spacing: 8) {
                 paneCard(for: 0, showChatBadge: false)
                 if store.splitCount >= 2 {
@@ -183,100 +203,167 @@ struct MultiViewScreen: View {
         }
     }
 
-    // MARK: - Fold / Tablet Layout (Up to 4 splits + Chat in Empty Space for 1/2/3 splits)
+    // MARK: - iPad / Tablet / Fold Layout (1 ~ 9 Splits + Empty-Space Chat OR Wide Readable Right Sidebar!)
 
     @ViewBuilder
-    private var tabletOrFoldContent: some View {
-        let chatSlot = store.resolvedChatSlot()
+    private func tabletOrFoldContent(containerSize: CGSize, isPortrait: Bool) -> some View {
+        let count = store.splitCount
+        let dims = gridDimensions(for: count, isPortrait: isPortrait)
+        let totalCells = dims.cols * dims.rows
+        let chatTarget = store.activeChatSlot()
 
-        switch store.splitCount {
-        case 1:
-            // 1 video on left + Chat automatically in right empty space
-            HStack(spacing: 8) {
-                paneCard(for: 0, showChatBadge: true)
-                    .frame(maxWidth: .infinity)
-                YouTubeChatPanel(
-                    slot: chatSlot,
-                    tabMode: $store.chatTabMode,
-                    showCloseButton: false,
-                    onClose: {},
-                    onOpenSettings: { store.isSettingsPresented = true }
-                )
-                .frame(width: 340)
-            }
+        // Placement rule requested by user:
+        // 1. If chat is active (`chatTarget != nil`) AND there is an empty space in the grid:
+        //    - First prefer any unused rectangular grid cell (`index >= count`, e.g. 4th cell in 3-split, 6th in 5-split, 8th/9th in 7/8-split).
+        //    - Otherwise, if any active video slot `0..<count` is currently EMPTY (`!hasVideo`) — e.g., 9-split (3x3) with 8 videos playing
+        //      and 1 empty slot — place the Chat panel RIGHT INSIDE that empty slot!
+        // 2. If ALL `count` slots are actively playing videos AND `totalCells == count` (e.g. all 9 of 9 videos playing in 3x3!),
+        //    show the Chat panel as a wide, comfortable, readable Right Docked Panel!
+        let extraUnusedGridCellIndex: Int? = (chatTarget != nil && totalCells > count) ? count : nil
+        let emptyActiveSlotForChat: Int? = {
+            guard chatTarget != nil, extraUnusedGridCellIndex == nil else { return nil }
+            return (0..<count).last(where: { !store.slots[$0].hasVideo })
+        }()
 
-        case 2:
-            // 2 videos stacked on left + Chat automatically in right empty space
-            HStack(spacing: 8) {
-                VStack(spacing: 8) {
-                    paneCard(for: 0, showChatBadge: true)
-                    paneCard(for: 1, showChatBadge: true)
-                }
-                .frame(maxWidth: .infinity)
+        let inlineChatCellIndex: Int? = extraUnusedGridCellIndex ?? emptyActiveSlotForChat
+        let showRightDockedChat: Bool = (chatTarget != nil && inlineChatCellIndex == nil)
 
-                YouTubeChatPanel(
-                    slot: chatSlot,
-                    tabMode: $store.chatTabMode,
-                    showCloseButton: false,
-                    onClose: {},
-                    onOpenSettings: { store.isSettingsPresented = true }
-                )
-                .frame(width: 340)
-            }
+        // Wide, comfortable right-docked chat width so text is large and crystal clear even with 9 active videos!
+        let rightChatWidth: CGFloat = isPortrait
+            ? min(360, max(315, containerSize.width * 0.40))
+            : min(430, max(365, containerSize.width * 0.32))
 
-        case 3:
-            // 2x2 grid: Slots 0, 1, 2 + Chat automatically in the 4th empty cell!
+        HStack(spacing: 8) {
             VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    paneCard(for: 0, showChatBadge: true)
-                    paneCard(for: 1, showChatBadge: true)
-                }
-                HStack(spacing: 8) {
-                    paneCard(for: 2, showChatBadge: true)
-                    YouTubeChatPanel(
-                        slot: chatSlot,
-                        tabMode: $store.chatTabMode,
-                        showCloseButton: false,
-                        onClose: {},
-                        onOpenSettings: { store.isSettingsPresented = true }
-                    )
+                ForEach(0..<dims.rows, id: \.self) { row in
+                    HStack(spacing: 8) {
+                        let rowStart = row * dims.cols
+                        // Special clean span: in 7-split (3x3), cells 7 & 8 are both unused on the bottom row —
+                        // if chat is placed at cell 7, let it span both empty cells 7+8 for extra reading comfort!
+                        if count == 7, row == 2, inlineChatCellIndex == 7, let chatSlot = chatTarget {
+                            GeometryReader { rowGeo in
+                                let colWidth = max(60, (rowGeo.size.width - 16) / 3)
+                                HStack(spacing: 8) {
+                                    paneCard(for: 6, showChatBadge: true)
+                                        .frame(width: colWidth, height: rowGeo.size.height)
+
+                                    YouTubeChatPanel(
+                                        slot: chatSlot,
+                                        tabMode: $store.chatTabMode,
+                                        fontSizePx: store.chatFontSizePx,
+                                        showCloseButton: true,
+                                        occupiedEmptySlotId: nil,
+                                        onAdjustFontSize: { store.adjustChatFontSize(delta: $0) },
+                                        onAddStreamToEmptySlot: nil,
+                                        onClose: { store.closeChat() },
+                                        onOpenSettings: { store.isSettingsPresented = true }
+                                    )
+                                    .frame(width: colWidth * 2 + 8, height: rowGeo.size.height)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ForEach(0..<dims.cols, id: \.self) { col in
+                                let cellIndex = rowStart + col
+                                gridCellView(
+                                    cellIndex: cellIndex,
+                                    activeSplitCount: count,
+                                    inlineChatCellIndex: inlineChatCellIndex,
+                                    occupiedEmptySlotId: emptyActiveSlotForChat,
+                                    chatTarget: chatTarget
+                                )
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-        default:
-            // 4 splits (2x2) + optional docked right chat panel when user clicks Chat on any stream
-            HStack(spacing: 8) {
-                VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        paneCard(for: 0, showChatBadge: true)
-                        paneCard(for: 1, showChatBadge: true)
-                    }
-                    HStack(spacing: 8) {
-                        paneCard(for: 2, showChatBadge: true)
-                        paneCard(for: 3, showChatBadge: true)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-
-                if let activeId = store.activeChatSlotId,
-                   let activeSlot = store.slots[safe: activeId],
-                   activeSlot.hasVideo {
-                    YouTubeChatPanel(
-                        slot: activeSlot,
-                        tabMode: $store.chatTabMode,
-                        showCloseButton: true,
-                        onClose: { store.closeChat() },
-                        onOpenSettings: { store.isSettingsPresented = true }
-                    )
-                    .frame(width: 320)
-                }
+            if showRightDockedChat, let chatSlot = chatTarget {
+                YouTubeChatPanel(
+                    slot: chatSlot,
+                    tabMode: $store.chatTabMode,
+                    fontSizePx: store.chatFontSizePx,
+                    showCloseButton: true,
+                    occupiedEmptySlotId: nil,
+                    onAdjustFontSize: { store.adjustChatFontSize(delta: $0) },
+                    onAddStreamToEmptySlot: nil,
+                    onClose: { store.closeChat() },
+                    onOpenSettings: { store.isSettingsPresented = true }
+                )
+                .frame(width: rightChatWidth)
+                .frame(maxHeight: .infinity)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func gridCellView(
+        cellIndex: Int,
+        activeSplitCount: Int,
+        inlineChatCellIndex: Int?,
+        occupiedEmptySlotId: Int?,
+        chatTarget: StreamSlot?
+    ) -> some View {
+        if cellIndex == inlineChatCellIndex, let chatSlot = chatTarget {
+            YouTubeChatPanel(
+                slot: chatSlot,
+                tabMode: $store.chatTabMode,
+                fontSizePx: store.chatFontSizePx,
+                showCloseButton: true,
+                occupiedEmptySlotId: occupiedEmptySlotId,
+                onAdjustFontSize: { store.adjustChatFontSize(delta: $0) },
+                onAddStreamToEmptySlot: { slotId in
+                    store.openPicker(for: slotId)
+                },
+                onClose: { store.closeChat() },
+                onOpenSettings: { store.isSettingsPresented = true }
+            )
+        } else if cellIndex < activeSplitCount {
+            paneCard(for: cellIndex, showChatBadge: true)
+        } else {
+            // Unused trailing grid cell when chat is closed (subtle empty glass placeholder)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(surfaceDark.opacity(0.45))
+                .overlay(
+                    VStack(spacing: 6) {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 20))
+                            .foregroundColor(.white.opacity(0.22))
+                        Text("방송의 '채팅'을 누르면\n이 빈 공간에 표시됩니다")
+                            .font(.system(size: 11))
+                            .foregroundColor(.white.opacity(0.35))
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(8)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Color.white.opacity(0.06), lineWidth: 1)
+                )
+        }
+    }
+
+    private func gridDimensions(for count: Int, isPortrait: Bool) -> (cols: Int, rows: Int) {
+        switch count {
+        case 1:
+            return (1, 1)
+        case 2:
+            return isPortrait ? (1, 2) : (2, 1)
+        case 3, 4:
+            return (2, 2)
+        case 5, 6:
+            return isPortrait ? (2, 3) : (3, 2)
+        default: // 7, 8, 9 -> 3x3
+            return (3, 3)
         }
     }
 
     private func paneCard(for slotId: Int, showChatBadge: Bool) -> some View {
         let slot = store.slots[slotId]
-        let isChatTarget = store.resolvedChatSlot()?.id == slotId && (store.activeChatSlotId != nil || (store.formFactor == .tabletOrFold && store.splitCount < 4))
+        let isChatTarget = store.activeChatSlot()?.id == slotId
         return VideoPaneCard(
             slot: slot,
             player: store.playerPool.existingPlayer(slotId: slotId),

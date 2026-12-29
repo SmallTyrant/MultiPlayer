@@ -7,7 +7,7 @@ enum MobileFormFactor: Equatable {
     var maxPanes: Int {
         switch self {
         case .barPhone: return 2
-        case .tabletOrFold: return 4
+        case .tabletOrFold: return 9
         }
     }
 }
