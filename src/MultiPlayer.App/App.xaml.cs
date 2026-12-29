@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.UI.Xaml;
+using MultiPlayer.App.Interop;
 using MultiPlayer.App.Views;
 using MultiPlayer.Core.Abstractions;
 using MultiPlayer.Core.Services;
@@ -21,6 +22,20 @@ public partial class App : Application
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "MultiPlayer");
         Directory.CreateDirectory(DataDirectory);
+    }
+
+    protected override void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        string[] cmdArgs = Environment.GetCommandLineArgs();
+        var passedArgs = cmdArgs.Skip(1).ToList();
+
+        // Single-Instance check: if another MultiPlayer window is already open (and AllowMultipleInstances == false),
+        // forward the double-clicked media file path(s) to the existing window and exit immediately without file lock contention.
+        if (!SingleInstanceCoordinator.TryAcquirePrimaryOrForward(DataDirectory, passedArgs))
+        {
+            Environment.Exit(0);
+            return;
+        }
 
         Logger = new RollingFileLogger(Path.Combine(DataDirectory, "logs"));
         UnhandledException += OnUnhandledException;
@@ -34,19 +49,33 @@ public partial class App : Application
             Logger.Error("TaskScheduler", "Unobserved task exception", e.Exception);
             e.SetObserved();
         };
-    }
 
-    protected override void OnLaunched(LaunchActivatedEventArgs args)
-    {
         Logger.Info("App", "Launching MultiPlayer...");
-        _mainWindow = new MainWindow();
-        _mainWindow.Closed += (_, _) => Logger.Dispose();
-        _mainWindow.Activate();
+        var mw = new MainWindow();
+        _mainWindow = mw;
 
-        // Support opening one or more local media files passed via Explorer file association / command line.
-        string[] cmdArgs = Environment.GetCommandLineArgs();
-        var initialFiles = cmdArgs.Skip(1).Where(File.Exists).ToList();
-        if (initialFiles.Count > 0 && _mainWindow is MainWindow mw)
+        SingleInstanceCoordinator.StartPipeListener(forwardedArgs =>
+        {
+            mw.DispatcherQueue.TryEnqueue(async () =>
+            {
+                WindowHelper.BringToForeground(mw);
+                var validFiles = forwardedArgs.Where(File.Exists).ToList();
+                if (validFiles.Count > 0)
+                {
+                    await mw.OpenInitialFilesAsync(validFiles);
+                }
+            });
+        });
+
+        mw.Closed += (_, _) =>
+        {
+            SingleInstanceCoordinator.Shutdown();
+            Logger.Dispose();
+        };
+        mw.Activate();
+
+        var initialFiles = passedArgs.Where(File.Exists).ToList();
+        if (initialFiles.Count > 0)
         {
             _ = mw.OpenInitialFilesAsync(initialFiles);
         }
@@ -54,8 +83,7 @@ public partial class App : Application
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
-        Logger.Error("WinUI", $"Unhandled UI exception: {e.Message}", e.Exception);
-        // Prevent non-fatal UI exceptions from hard-crashing active playback whenever possible.
+        Logger?.Error("WinUI", $"Unhandled UI exception: {e.Message}", e.Exception);
         e.Handled = true;
     }
 }

@@ -43,6 +43,7 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
     public event EventHandler? FileLoaded;
     public event EventHandler? TracksChanged;
     public event EventHandler<(MpvEndFileReason Reason, string? ErrorMessage)>? EndFile;
+    public event EventHandler<string>? AudioExclusiveFallbackOccurred;
 
     public void Initialize(int initialWidth = 1280, int initialHeight = 720, AudioOutputMode initialAudioMode = AudioOutputMode.WasapiShared)
     {
@@ -80,9 +81,11 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
                 SetOption(handle, "ytdl", "no");
                 SetOption(handle, "config", "no");
                 SetOption(handle, "load-scripts", "no");
-                SetOption(handle, "sub-auto", "fuzzy");
-                SetOption(handle, "sub-file-paths", ".;Subs;Subtitles;sub;subtitle");
+                // External subtitles are discovered & converted (SAMI/LRC/CP949 -> UTF-8) by SubtitleLoaderService on FileLoaded,
+                // avoiding duplicate garbled-CP949 + UTF-8 tracks from mpv's raw fuzzy auto-loader.
+                SetOption(handle, "sub-auto", "no");
                 SetOption(handle, "sub-codepage", "utf8:cp949");
+                SetOption(handle, "secondary-sub-pos", "8");
                 SetOption(handle, "sub-font", "Malgun Gothic");
                 SetOption(handle, "sub-font-size", "52");
                 SetOption(handle, "sub-bold", "yes");
@@ -176,6 +179,12 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
         }
 
         MpvNative.mpv_set_property_string(handle, "aid", "auto");
+        // Reset per-file transient sync & A-B loop state so offsets from a previous video never pollute the next video.
+        MpvNative.SetPropertyDouble(handle, "sub-delay", 0.0);
+        MpvNative.SetPropertyDouble(handle, "audio-delay", 0.0);
+        MpvNative.mpv_set_property_string(handle, "ab-loop-a", "no");
+        MpvNative.mpv_set_property_string(handle, "ab-loop-b", "no");
+        MpvNative.mpv_set_property_string(handle, "secondary-sid", "no");
         MpvNative.SetPropertyFlag(handle, "pause", !autoPlay);
 
         int err;
@@ -263,6 +272,7 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
 
         int rot = ((options.RotationDegrees % 360) + 360) % 360;
         MpvNative.SetPropertyInt64(handle, "video-rotate", rot);
+        MpvNative.SetPropertyFlag(handle, "deinterlace", options.Deinterlace);
 
         // Horizontal flip via lavfi hflip filter
         MpvNative.mpv_set_property_string(handle, "vf", options.FlipHorizontal ? "hflip" : string.Empty);
@@ -356,15 +366,112 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
     {
         var handle = GetValidHandle();
         if (handle is null) return;
-        MpvNative.mpv_set_property_string(handle, "sid", trackId is { } id ? id.ToString(CultureInfo.InvariantCulture) : "no");
+        if (trackId is { } id)
+        {
+            // mpv cannot assign the same track ID to both primary sid and secondary-sid simultaneously.
+            if (GetSecondarySubtitleTrackId() == id)
+                MpvNative.mpv_set_property_string(handle, "secondary-sid", "no");
+            MpvNative.mpv_set_property_string(handle, "sid", id.ToString(CultureInfo.InvariantCulture));
+        }
+        else
+        {
+            MpvNative.mpv_set_property_string(handle, "sid", "no");
+        }
     }
 
-    public void AddExternalSubtitle(string filePath)
+    public int? GetSecondarySubtitleTrackId()
+    {
+        var handle = GetValidHandle();
+        if (handle is null) return null;
+        string? raw = MpvNative.GetPropertyString(handle, "secondary-sid");
+        return int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int id) && id > 0 ? id : null;
+    }
+
+    public void SelectSecondarySubtitleTrack(int? trackId)
+    {
+        var handle = GetValidHandle();
+        if (handle is null) return;
+        if (trackId is { } id)
+        {
+            string? primaryRaw = MpvNative.GetPropertyString(handle, "sid");
+            if (int.TryParse(primaryRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int primaryId) && primaryId == id)
+            {
+                // Avoid conflict if user picks the already-active primary track as secondary
+                return;
+            }
+            MpvNative.mpv_set_property_string(handle, "secondary-sid", id.ToString(CultureInfo.InvariantCulture));
+        }
+        else
+        {
+            MpvNative.mpv_set_property_string(handle, "secondary-sid", "no");
+        }
+    }
+
+    public void AddExternalSubtitle(string filePath, bool selectImmediately = true)
     {
         var handle = GetValidHandle();
         if (handle is null) return;
         string prepared = SubtitleLoaderService.PrepareSubtitleForPlayback(filePath);
-        MpvNative.Command(handle, "sub-add", prepared, "select");
+        MpvNative.Command(handle, "sub-add", prepared, selectImmediately ? "select" : "auto");
+    }
+
+    public IReadOnlyList<AudioDeviceInfo> GetAudioDevices()
+    {
+        var handle = GetValidHandle();
+        if (handle is null)
+            return [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
+
+        string? json = MpvNative.GetPropertyString(handle, "audio-device-list");
+        if (string.IsNullOrWhiteSpace(json))
+            return [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
+
+        var list = new List<AudioDeviceInfo>();
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in doc.RootElement.EnumerateArray())
+                {
+                    string name = el.TryGetProperty("name", out var np) ? np.GetString() ?? "" : "";
+                    string desc = el.TryGetProperty("description", out var dp) ? dp.GetString() ?? name : name;
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+
+                    if (string.Equals(name, "auto", StringComparison.OrdinalIgnoreCase))
+                    {
+                        list.Add(new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)"));
+                    }
+                    else if (name.StartsWith("wasapi/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        list.Add(new AudioDeviceInfo(name, desc));
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("MpvEngine", $"Failed to parse audio-device-list: {ex.Message}");
+        }
+
+        if (list.Count == 0)
+            list.Add(new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)"));
+
+        return list;
+    }
+
+    public void SetAudioDevice(string? deviceId)
+    {
+        var handle = GetValidHandle();
+        if (handle is null) return;
+        string target = string.IsNullOrWhiteSpace(deviceId) ? "auto" : deviceId.Trim();
+        MpvNative.mpv_set_property_string(handle, "audio-device", target);
+    }
+
+    public void SetAudioBitstreamPassthrough(bool enabled)
+    {
+        var handle = GetValidHandle();
+        if (handle is null) return;
+        MpvNative.mpv_set_property_string(handle, "audio-spdif", enabled ? "ac3,eac3,dts,dts-hd,truehd" : string.Empty);
     }
 
     public void ApplySubtitleStyle(SubtitleStyleOptions style)
@@ -546,6 +653,18 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
                 {
                     if (log.LogLevel <= 20) _logger.Error($"mpv:{prefix}", text);
                     else _logger.Warn($"mpv:{prefix}", text);
+
+                    // Automatic WASAPI Exclusive -> Shared recovery if exclusive device lock fails
+                    if (_currentAudioExclusive &&
+                        log.LogLevel <= 30 &&
+                        prefix.Contains("wasapi", StringComparison.OrdinalIgnoreCase) &&
+                        (text.Contains("exclusive", StringComparison.OrdinalIgnoreCase) ||
+                         text.Contains("Could not", StringComparison.OrdinalIgnoreCase) ||
+                         text.Contains("error", StringComparison.OrdinalIgnoreCase) ||
+                         text.Contains("failed", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        FallbackWasapiExclusiveToShared(handle, text);
+                    }
                 }
                 break;
 
@@ -556,6 +675,7 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
             case MpvEventId.FileLoaded:
                 CheckSwapChainPointer(handle);
                 EnsureExternalAudioAttached(handle);
+                VerifyAudioOutputAfterLoad(handle);
                 FileLoaded?.Invoke(this, EventArgs.Empty);
                 TracksChanged?.Invoke(this, EventArgs.Empty);
                 break;
@@ -656,6 +776,30 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
         {
             _pendingExternalAudioUrl = null;
         }
+    }
+
+    private void VerifyAudioOutputAfterLoad(MpvSafeHandle handle)
+    {
+        if (!_currentAudioExclusive) return;
+        string? aid = MpvNative.GetPropertyString(handle, "aid");
+        if (string.IsNullOrWhiteSpace(aid) || string.Equals(aid, "no", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        string? currentAo = MpvNative.GetPropertyString(handle, "current-ao");
+        if (string.IsNullOrWhiteSpace(currentAo))
+        {
+            FallbackWasapiExclusiveToShared(handle, "current-ao unavailable in exclusive mode");
+        }
+    }
+
+    private void FallbackWasapiExclusiveToShared(MpvSafeHandle handle, string reason)
+    {
+        if (!_currentAudioExclusive) return;
+        _currentAudioExclusive = false;
+        _logger.Warn("MpvEngine", $"WASAPI Exclusive failed ({reason}); falling back to WASAPI Shared.");
+        MpvNative.mpv_set_property_string(handle, "audio-exclusive", "no");
+        MpvNative.Command(handle, "ao-reload");
+        AudioExclusiveFallbackOccurred?.Invoke(this, "오디오 장치 독점(WASAPI Exclusive) 실패 — Shared 모드로 자동 전환됨");
     }
 
     private void CheckSwapChainPointer(MpvSafeHandle handle)

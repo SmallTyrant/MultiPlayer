@@ -9,6 +9,8 @@ public sealed class AppSettings
     public VideoScalerPreset ScalerPreset { get; set; } = VideoScalerPreset.Spline36;
     public HdrOutputMode HdrOutputMode { get; set; } = HdrOutputMode.AutoToneMap;
     public AudioOutputMode SingleModeAudioOutput { get; set; } = AudioOutputMode.WasapiShared;
+    public string PreferredAudioDevice { get; set; } = "auto";
+    public bool EnableAudioBitstreamPassthrough { get; set; } = false;
     public bool EnableSoftLimiter { get; set; } = true;
     public bool EnableAutoGainInMultiView { get; set; } = true;
     public bool EnableTwoPaneStereoPan { get; set; } = false;
@@ -16,6 +18,8 @@ public sealed class AppSettings
     public int SeekStepSeconds { get; set; } = 5;
     public int LargeSeekStepSeconds { get; set; } = 30;
     public bool ResumePlayback { get; set; } = true;
+    public bool AutoLoadFolderPlaylist { get; set; } = true;
+    public bool AllowMultipleInstances { get; set; } = false;
     public bool AlwaysOnTop { get; set; } = false;
     public bool PreferOfficialEmbedDefault { get; set; } = false;
     public int MaxConcurrentYtDlpExtractions { get; set; } = 3;

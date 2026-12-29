@@ -9,19 +9,31 @@ namespace MultiPlayer.App.Controls;
 
 public sealed partial class SettingsDialog : ContentDialog
 {
-    public SettingsDialog(AppSettings current)
+    public SettingsDialog(AppSettings current, IReadOnlyList<AudioDeviceInfo>? audioDevices = null)
     {
         InitializeComponent();
+
+        // Startup & general desktop player settings
+        HolodexStartupToggle.IsOn = current.HolodexShowOnStartup;
+        SingleInstanceToggle.IsOn = !current.AllowMultipleInstances;
+        AutoFolderPlaylistToggle.IsOn = current.AutoLoadFolderPlaylist;
+        ResumeToggle.IsOn = current.ResumePlayback;
+        SeekStepBox.Value = current.SeekStepSeconds;
+
+        // Video & rendering
         SelectByTag(HwDecodeCombo, current.HwDecodeMode.ToString());
         SelectByTag(ScalerCombo, current.ScalerPreset.ToString());
         SelectByTag(HdrCombo, current.HdrOutputMode.ToString());
+
+        // Audio output device & passthrough & mixing
+        PopulateAudioDevices(audioDevices, current.PreferredAudioDevice);
         SelectByTag(AudioOutputCombo, current.SingleModeAudioOutput.ToString());
+        BitstreamToggle.IsOn = current.EnableAudioBitstreamPassthrough;
         SoftLimiterToggle.IsOn = current.EnableSoftLimiter;
         AutoGainToggle.IsOn = current.EnableAutoGainInMultiView;
         TwoPanePanToggle.IsOn = current.EnableTwoPaneStereoPan;
-        SeekStepBox.Value = current.SeekStepSeconds;
-        ResumeToggle.IsOn = current.ResumePlayback;
 
+        // Subtitles
         var sub = current.SubtitleStyle ?? SubtitleStyleOptions.Default;
         SelectByTag(SubFontCombo, string.IsNullOrWhiteSpace(sub.FontFamily) ? "Malgun Gothic" : sub.FontFamily);
         SubFontSizeBox.Value = Math.Clamp(sub.FontSize, 20, 120);
@@ -33,14 +45,46 @@ public sealed partial class SettingsDialog : ContentDialog
         SubBoxToggle.IsOn = sub.OpaqueBackgroundBox;
         SubOverrideAssToggle.IsOn = sub.OverrideAssStyle;
 
+        // YouTube & Multi-View
         EmbedDefaultToggle.IsOn = current.PreferOfficialEmbedDefault;
         HolodexApiKeyBox.Text = current.HolodexApiKey;
-        HolodexStartupToggle.IsOn = current.HolodexShowOnStartup;
         CheckUpdatesToggle.IsOn = current.CheckUpdatesOnStartup;
         SelectByTag(QualityOverrideCombo, current.ManualYouTubeQualityOverride.ToString());
         SelectByTag(LanguageCombo, current.Language);
+
         RefreshAssociationStatus();
         UpdateSubtitlePreview();
+    }
+
+    private void PopulateAudioDevices(IReadOnlyList<AudioDeviceInfo>? devices, string? preferredId)
+    {
+        AudioDeviceCombo.Items.Clear();
+        var effectiveList = devices is { Count: > 0 }
+            ? devices
+            : [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
+
+        foreach (var dev in effectiveList)
+        {
+            AudioDeviceCombo.Items.Add(new ComboBoxItem
+            {
+                Tag = dev.Id,
+                Content = dev.DisplayName
+            });
+        }
+
+        string target = string.IsNullOrWhiteSpace(preferredId) ? "auto" : preferredId;
+        // If user had a disconnected USB/Bluetooth DAC saved previously, keep it visible rather than silently losing it
+        bool exists = effectiveList.Any(d => string.Equals(d.Id, target, StringComparison.OrdinalIgnoreCase));
+        if (!exists && !string.Equals(target, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            AudioDeviceCombo.Items.Add(new ComboBoxItem
+            {
+                Tag = target,
+                Content = $"저장된 장치 (연결 안 됨: {target})"
+            });
+        }
+
+        SelectByTag(AudioDeviceCombo, target);
     }
 
     private void UpdateSubtitlePreview()
@@ -140,16 +184,23 @@ public sealed partial class SettingsDialog : ContentDialog
 
     public void ApplyTo(AppSettings target)
     {
+        target.HolodexShowOnStartup = HolodexStartupToggle.IsOn;
+        target.AllowMultipleInstances = !SingleInstanceToggle.IsOn;
+        target.AutoLoadFolderPlaylist = AutoFolderPlaylistToggle.IsOn;
+        target.ResumePlayback = ResumeToggle.IsOn;
+        target.SeekStepSeconds = double.IsNaN(SeekStepBox.Value) ? 5 : (int)Math.Clamp(SeekStepBox.Value, 1, 120);
+
         if (Enum.TryParse<HwDecodeMode>(GetSelectedTag(HwDecodeCombo), out var hw)) target.HwDecodeMode = hw;
         if (Enum.TryParse<VideoScalerPreset>(GetSelectedTag(ScalerCombo), out var sc)) target.ScalerPreset = sc;
         if (Enum.TryParse<HdrOutputMode>(GetSelectedTag(HdrCombo), out var hdr)) target.HdrOutputMode = hdr;
         if (Enum.TryParse<AudioOutputMode>(GetSelectedTag(AudioOutputCombo), out var ao)) target.SingleModeAudioOutput = ao;
 
+        string selectedDev = GetSelectedTag(AudioDeviceCombo);
+        target.PreferredAudioDevice = string.IsNullOrWhiteSpace(selectedDev) ? "auto" : selectedDev;
+        target.EnableAudioBitstreamPassthrough = BitstreamToggle.IsOn;
         target.EnableSoftLimiter = SoftLimiterToggle.IsOn;
         target.EnableAutoGainInMultiView = AutoGainToggle.IsOn;
         target.EnableTwoPaneStereoPan = TwoPanePanToggle.IsOn;
-        target.SeekStepSeconds = (int)Math.Clamp(SeekStepBox.Value, 1, 120);
-        target.ResumePlayback = ResumeToggle.IsOn;
 
         var existingSub = target.SubtitleStyle ?? SubtitleStyleOptions.Default;
         target.SubtitleStyle = existingSub with
@@ -167,7 +218,6 @@ public sealed partial class SettingsDialog : ContentDialog
 
         target.PreferOfficialEmbedDefault = EmbedDefaultToggle.IsOn;
         target.HolodexApiKey = HolodexApiKeyBox.Text.Trim();
-        target.HolodexShowOnStartup = HolodexStartupToggle.IsOn;
         target.CheckUpdatesOnStartup = CheckUpdatesToggle.IsOn;
 
         if (Enum.TryParse<VideoQualityCap>(GetSelectedTag(QualityOverrideCombo), out var cap))

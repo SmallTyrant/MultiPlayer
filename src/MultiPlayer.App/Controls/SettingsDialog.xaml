@@ -8,8 +8,36 @@
     CloseButtonText="취소"
     DefaultButton="Primary">
 
-    <ScrollViewer MaxHeight="520" Width="460">
+    <ScrollViewer MaxHeight="560" Width="480">
         <StackPanel Spacing="14" Padding="0,4,12,4">
+            <TextBlock Text="시작 &amp; 일반 플레이어 동작" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
+
+            <ToggleSwitch
+                x:Name="HolodexStartupToggle"
+                Header="프로그램 실행 시 방송목록(Holodex / Nijidex) 첫 화면 표시"
+                OnContent="켜짐 — 방송목록 첫 화면으로 시작"
+                OffContent="꺼짐 — 일반 동영상 플레이어 화면으로 시작" />
+
+            <ToggleSwitch
+                x:Name="SingleInstanceToggle"
+                Header="단일 창 모드 (탐색기에서 다른 동영상 실행 시 현재 창에서 열기)"
+                OnContent="켜짐 — 기존 창에서 즉시 재생 (권장)"
+                OffContent="꺼짐 — 파일마다 새 창 열기" />
+
+            <ToggleSwitch
+                x:Name="AutoFolderPlaylistToggle"
+                Header="단일 파일 열기 시 같은 폴더의 다음 화 자동 재생목록 구성 (자연 정렬)" />
+
+            <ToggleSwitch x:Name="ResumeToggle" Header="마지막 재생 위치 이어보기" />
+
+            <NumberBox
+                x:Name="SeekStepBox"
+                Header="방향키 탐색 단위 (초)"
+                Minimum="1"
+                Maximum="120"
+                SpinButtonPlacementMode="Inline" />
+
+            <MenuFlyoutSeparator />
             <TextBlock Text="비디오 &amp; 렌더링" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
 
             <ComboBox x:Name="HwDecodeCombo" Header="하드웨어 디코딩" HorizontalAlignment="Stretch">
@@ -33,29 +61,23 @@
             <MenuFlyoutSeparator />
             <TextBlock Text="오디오 &amp; 믹싱" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
 
-            <ComboBox x:Name="AudioOutputCombo" Header="단일 모드 오디오 출력" HorizontalAlignment="Stretch">
+            <ComboBox x:Name="AudioDeviceCombo" Header="오디오 출력 장치" HorizontalAlignment="Stretch" />
+
+            <ComboBox x:Name="AudioOutputCombo" Header="단일 모드 오디오 출력 방식" HorizontalAlignment="Stretch">
                 <ComboBoxItem Tag="WasapiShared" Content="WASAPI Shared (기본)" />
-                <ComboBoxItem Tag="WasapiExclusive" Content="WASAPI Exclusive (비트퍼펙트, 멀티뷰 시 자동 Shared 전환)" />
+                <ComboBoxItem Tag="WasapiExclusive" Content="WASAPI Exclusive (비트퍼펙트, 실패/멀티뷰 시 자동 Shared 전환)" />
             </ComboBox>
+
+            <ToggleSwitch
+                x:Name="BitstreamToggle"
+                Header="단일 모드 HDMI / S/PDIF 비트스트림 패스스루 (AC3 / EAC3 / DTS / TrueHD / DTS-HD)" />
 
             <ToggleSwitch x:Name="SoftLimiterToggle" Header="멀티뷰 Soft Limiter (동시 재생 클리핑 방지)" />
             <ToggleSwitch x:Name="AutoGainToggle" Header="멀티뷰 자동 게인 보정" />
             <ToggleSwitch x:Name="TwoPanePanToggle" Header="2분할 시 스테레오 패닝 (좌/우 셀 분리)" />
 
             <MenuFlyoutSeparator />
-            <TextBlock Text="재생 &amp; 탐색" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
-
-            <NumberBox
-                x:Name="SeekStepBox"
-                Header="방향키 탐색 단위 (초)"
-                Minimum="1"
-                Maximum="120"
-                SpinButtonPlacementMode="Inline" />
-
-            <ToggleSwitch x:Name="ResumeToggle" Header="마지막 재생 위치 이어보기" />
-
-            <MenuFlyoutSeparator />
-            <TextBlock Text="자막 스타일 (MPC-BE 스타일)" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
+            <TextBlock Text="자막 스타일 (MPC-BE 스타일 · 이중 자막 &amp; SMI 컬러 지원)" FontWeight="SemiBold" Foreground="#FF4CC2FF" />
 
             <!-- Live Subtitle Style Preview -->
             <Border
@@ -152,7 +174,6 @@
                 Header="Holodex API 키 (X-APIKEY, 선택)"
                 PlaceholderText="holodex.net 계정 설정에서 발급 (미입력 시 웹 모드 사용)" />
 
-            <ToggleSwitch x:Name="HolodexStartupToggle" Header="프로그램 시작 시 Holodex 화면 표시" />
             <ToggleSwitch x:Name="CheckUpdatesToggle" Header="시작 시 GitHub 신버전 자동 확인" />
 
             <ComboBox x:Name="QualityOverrideCombo" Header="YouTube 해상도 상한" HorizontalAlignment="Stretch">

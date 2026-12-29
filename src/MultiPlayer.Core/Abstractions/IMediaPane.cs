@@ -45,6 +45,7 @@ public interface IMediaPane : IDisposable, IAsyncDisposable
     (TimeSpan? A, TimeSpan? B) AbLoop { get; }
     IReadOnlyList<MediaTrackInfo> AudioTracks { get; }
     IReadOnlyList<MediaTrackInfo> SubtitleTracks { get; }
+    int? SecondarySubtitleTrackId => null;
     AudioPaneState AudioState { get; }
     string? LastErrorMessage { get; }
 
@@ -64,6 +65,7 @@ public interface IMediaPane : IDisposable, IAsyncDisposable
 
     Task SelectAudioTrackAsync(int? trackId, CancellationToken ct = default);
     Task SelectSubtitleTrackAsync(int? trackId, CancellationToken ct = default);
+    Task SelectSecondarySubtitleTrackAsync(int? trackId, CancellationToken ct = default) => Task.CompletedTask;
     Task AddExternalSubtitleAsync(string filePath, CancellationToken ct = default);
     Task SetSubtitleStyleAsync(SubtitleStyleOptions style, CancellationToken ct = default);
     Task SetSubtitleDelayAsync(TimeSpan delay, CancellationToken ct = default);

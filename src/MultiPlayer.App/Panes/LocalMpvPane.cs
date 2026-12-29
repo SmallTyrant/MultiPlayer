@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Media;
 using MultiPlayer.App.Interop;
 using MultiPlayer.Core.Abstractions;
 using MultiPlayer.Core.Models;
+using MultiPlayer.Core.Services;
 using MultiPlayer.Engine.Mpv;
 
 namespace MultiPlayer.App.Panes;
@@ -26,10 +27,13 @@ public class LocalMpvPane : IMediaPaneViewHost
     protected MpvEngine Engine { get; }
     private bool _disposed;
     private nint _boundSwapChain;
-    private IReadOnlyList<MediaTrackInfo> _audioTracks = [];
-    private IReadOnlyList<MediaTrackInfo> _subtitleTracks = [];
+    private volatile IReadOnlyList<MediaTrackInfo> _audioTracks = [];
+    private volatile IReadOnlyList<MediaTrackInfo> _subtitleTracks = [];
+    private int? _secondarySubtitleTrackId;
     private (TimeSpan? A, TimeSpan? B) _abLoop;
     private MediaLoadOptions? _lastLoadOptions;
+    private SubtitleStyleOptions _activeSubtitleStyle = SubtitleStyleOptions.Default;
+    private long _loadGeneration;
 
     public LocalMpvPane(
         DispatcherQueue dispatcher,
@@ -68,7 +72,8 @@ public class LocalMpvPane : IMediaPaneViewHost
         _retryButton = new Button
         {
             Content = localization.Get("Retry"),
-            CornerRadius = new CornerRadius(14)
+            CornerRadius = new CornerRadius(14),
+            IsTabStop = false
         };
         _retryButton.Click += async (_, _) =>
         {
@@ -82,7 +87,8 @@ public class LocalMpvPane : IMediaPaneViewHost
         {
             Content = localization.Get("FallbackToWeb"),
             CornerRadius = new CornerRadius(14),
-            Visibility = Visibility.Collapsed
+            Visibility = Visibility.Collapsed,
+            IsTabStop = false
         };
         _fallbackWebButton.Click += (_, _) => FallbackToWebRequested?.Invoke(this, EventArgs.Empty);
 
@@ -135,11 +141,14 @@ public class LocalMpvPane : IMediaPaneViewHost
         Engine.FileLoaded += OnFileLoaded;
         Engine.TracksChanged += OnTracksChanged;
         Engine.EndFile += OnEndFile;
+        Engine.AudioExclusiveFallbackOccurred += OnAudioExclusiveFallbackOccurred;
 
         Engine.Initialize(1280, 720, initialAudioMode);
     }
 
     public event EventHandler? FallbackToWebRequested;
+    public event EventHandler<string>? AudioExclusiveFallbackOccurred;
+    public event EventHandler<string>? AutoSubtitleAttached;
 
     public FrameworkElement RootElement => _root;
     public Guid PaneId { get; } = Guid.NewGuid();
@@ -156,6 +165,7 @@ public class LocalMpvPane : IMediaPaneViewHost
     public (TimeSpan? A, TimeSpan? B) AbLoop => _abLoop;
     public IReadOnlyList<MediaTrackInfo> AudioTracks => _audioTracks;
     public IReadOnlyList<MediaTrackInfo> SubtitleTracks => _subtitleTracks;
+    public int? SecondarySubtitleTrackId => _secondarySubtitleTrackId;
     public AudioPaneState AudioState { get; protected set; } = new();
     public string? LastErrorMessage { get; protected set; }
 
@@ -166,13 +176,26 @@ public class LocalMpvPane : IMediaPaneViewHost
     public event EventHandler<PaneErrorEventArgs>? ErrorOccurred;
     public event EventHandler? EndOfFileReached;
 
+    public IReadOnlyList<AudioDeviceInfo> GetAudioDevices() =>
+        _disposed ? [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")] : Engine.GetAudioDevices();
+
+    public void ConfigureAudioHardware(string? preferredDeviceId, bool enableBitstreamPassthrough)
+    {
+        if (_disposed) return;
+        Engine.SetAudioDevice(preferredDeviceId);
+        Engine.SetAudioBitstreamPassthrough(enableBitstreamPassthrough);
+    }
+
     public virtual Task LoadAsync(MediaSource source, MediaLoadOptions? options = null, CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ct.ThrowIfCancellationRequested();
 
+        Interlocked.Increment(ref _loadGeneration);
         Source = source;
         _lastLoadOptions = options;
+        _abLoop = (null, null);
+        _secondarySubtitleTrackId = null;
         Title = source.EffectiveTitle;
         LastErrorMessage = null;
         SetState(PanePlaybackState.Loading);
@@ -275,24 +298,45 @@ public class LocalMpvPane : IMediaPaneViewHost
 
     public virtual Task SelectSubtitleTrackAsync(int? trackId, CancellationToken ct = default)
     {
-        if (!_disposed) Engine.SelectSubtitleTrack(trackId);
+        if (!_disposed)
+        {
+            Engine.SelectSubtitleTrack(trackId);
+            _secondarySubtitleTrackId = Engine.GetSecondarySubtitleTrackId();
+            RefreshTracksSnapshot();
+        }
         return Task.CompletedTask;
     }
 
-    public virtual Task AddExternalSubtitleAsync(string filePath, CancellationToken ct = default)
+    public virtual Task SelectSecondarySubtitleTrackAsync(int? trackId, CancellationToken ct = default)
     {
-        if (!_disposed) Engine.AddExternalSubtitle(filePath);
+        if (!_disposed)
+        {
+            Engine.SelectSecondarySubtitleTrack(trackId);
+            _secondarySubtitleTrackId = Engine.GetSecondarySubtitleTrackId();
+            RefreshTracksSnapshot();
+        }
         return Task.CompletedTask;
+    }
+
+    public virtual async Task AddExternalSubtitleAsync(string filePath, CancellationToken ct = default)
+    {
+        if (_disposed) return;
+        string prepared = await Task.Run(() => SubtitleLoaderService.PrepareSubtitleForPlayback(filePath), ct).ConfigureAwait(false);
+        if (_disposed) return;
+        Engine.AddExternalSubtitle(prepared, selectImmediately: true);
+        RefreshTracksSnapshot();
     }
 
     public virtual Task SetSubtitleStyleAsync(SubtitleStyleOptions style, CancellationToken ct = default)
     {
+        _activeSubtitleStyle = style;
         if (!_disposed) Engine.ApplySubtitleStyle(style);
         return Task.CompletedTask;
     }
 
     public virtual Task SetSubtitleDelayAsync(TimeSpan delay, CancellationToken ct = default)
     {
+        _activeSubtitleStyle = _activeSubtitleStyle with { Delay = delay };
         if (!_disposed) Engine.SetSubtitleDelay(delay);
         return Task.CompletedTask;
     }
@@ -333,9 +377,22 @@ public class LocalMpvPane : IMediaPaneViewHost
 
     protected void SetState(PanePlaybackState next)
     {
-        if (State == next) return;
-        State = next;
-        StateChanged?.Invoke(this, next);
+        if (_dispatcher.HasThreadAccess)
+        {
+            if (State == next) return;
+            State = next;
+            StateChanged?.Invoke(this, next);
+        }
+        else
+        {
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (_disposed && next != PanePlaybackState.Disposed) return;
+                if (State == next) return;
+                State = next;
+                StateChanged?.Invoke(this, next);
+            });
+        }
     }
 
     protected void ShowLoadingOverlay(bool show)
@@ -439,10 +496,10 @@ public class LocalMpvPane : IMediaPaneViewHost
 
     private void OnPositionChanged(object? sender, TimeSpan pos) => PositionChanged?.Invoke(this, pos);
     private void OnDurationChanged(object? sender, TimeSpan dur) => DurationChanged?.Invoke(this, dur);
+    private void OnAudioExclusiveFallbackOccurred(object? sender, string msg) => AudioExclusiveFallbackOccurred?.Invoke(this, msg);
 
     private void OnMediaTitleChanged(object? sender, string title)
     {
-        // Keep the clean YouTube title from yt-dlp instead of raw HLS manifest/CDN names like "index.m3u8" or "videoplayback".
         if (Kind == PaneKind.YtDlpMpv &&
             !string.IsNullOrWhiteSpace(Title) &&
             (title.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase) ||
@@ -453,7 +510,10 @@ public class LocalMpvPane : IMediaPaneViewHost
             return;
         }
 
-        Title = title;
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (!_disposed) Title = title;
+        });
     }
 
     private void OnFileLoaded(object? sender, EventArgs e)
@@ -464,15 +524,70 @@ public class LocalMpvPane : IMediaPaneViewHost
         {
             OnSwapChainChanged(this, Engine.CurrentSwapChain);
         }
+
+        // Deterministic event-driven external subtitle attachment on FileLoaded (replaces racy Task.Delay(350)!)
+        var currentSource = Source;
+        long generation = Interlocked.Read(ref _loadGeneration);
+        if (Kind == PaneKind.LocalMpv && currentSource?.Kind == MediaSourceKind.LocalFile)
+        {
+            _ = AttachMatchedExternalSubtitlesOnFileLoadedAsync(currentSource.Location, generation);
+        }
     }
 
-    private void OnTracksChanged(object? sender, EventArgs e)
+    private async Task AttachMatchedExternalSubtitlesOnFileLoadedAsync(string videoPath, long expectedGeneration)
+    {
+        try
+        {
+            var matched = await Task.Run(() =>
+            {
+                var found = SubtitleLoaderService.FindMatchingSubtitles(videoPath);
+                var prepared = new List<(string Original, string Prepared)>(found.Count);
+                foreach (string sub in found.Take(8))
+                {
+                    prepared.Add((sub, SubtitleLoaderService.PrepareSubtitleForPlayback(sub)));
+                }
+                return prepared;
+            }).ConfigureAwait(false);
+
+            if (_disposed || Interlocked.Read(ref _loadGeneration) != expectedGeneration || matched.Count == 0)
+                return;
+
+            for (int i = 0; i < matched.Count; i++)
+            {
+                // Select the #1 highest-ranked match as primary; register additional matches so user can pick them as Primary or Secondary (Dual) subtitle!
+                Engine.AddExternalSubtitle(matched[i].Prepared, selectImmediately: i == 0);
+            }
+
+            Engine.ApplySubtitleStyle(_activeSubtitleStyle with { Delay = TimeSpan.Zero });
+            RefreshTracksSnapshot();
+
+            string primaryName = Path.GetFileName(matched[0].Original);
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (!_disposed) AutoSubtitleAttached?.Invoke(this, primaryName);
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("Subtitles", $"Failed to attach external subtitles on FileLoaded: {ex.Message}");
+        }
+    }
+
+    private void RefreshTracksSnapshot()
     {
         var (audio, sub) = Engine.GetTrackList();
-        _audioTracks = audio;
-        _subtitleTracks = sub;
-        TracksChanged?.Invoke(this, EventArgs.Empty);
+        int? secId = Engine.GetSecondarySubtitleTrackId();
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            _audioTracks = audio;
+            _subtitleTracks = sub;
+            _secondarySubtitleTrackId = secId;
+            TracksChanged?.Invoke(this, EventArgs.Empty);
+        });
     }
+
+    private void OnTracksChanged(object? sender, EventArgs e) => RefreshTracksSnapshot();
 
     private void OnEndFile(object? sender, (MpvEndFileReason Reason, string? ErrorMessage) info)
     {
@@ -482,7 +597,10 @@ public class LocalMpvPane : IMediaPaneViewHost
         }
         else if (info.Reason == MpvEndFileReason.Eof)
         {
-            EndOfFileReached?.Invoke(this, EventArgs.Empty);
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (!_disposed) EndOfFileReached?.Invoke(this, EventArgs.Empty);
+            });
         }
     }
 
@@ -512,16 +630,7 @@ public class LocalMpvPane : IMediaPaneViewHost
             });
         }
 
-        Engine.SwapChainChanged -= OnSwapChainChanged;
-        Engine.PauseChanged -= OnPauseChanged;
-        Engine.BufferingChanged -= OnBufferingChanged;
-        Engine.PositionChanged -= OnPositionChanged;
-        Engine.DurationChanged -= OnDurationChanged;
-        Engine.MediaTitleChanged -= OnMediaTitleChanged;
-        Engine.FileLoaded -= OnFileLoaded;
-        Engine.TracksChanged -= OnTracksChanged;
-        Engine.EndFile -= OnEndFile;
-
+        DetachEngineEvents();
         Engine.Dispose();
     }
 
@@ -531,9 +640,32 @@ public class LocalMpvPane : IMediaPaneViewHost
         _disposed = true;
         State = PanePlaybackState.Disposed;
 
-        _swapChainPanel.SizeChanged -= OnPanelMetricsChanged;
-        _swapChainPanel.CompositionScaleChanged -= OnPanelCompositionScaleChanged;
+        if (_dispatcher.HasThreadAccess)
+        {
+            _swapChainPanel.SizeChanged -= OnPanelMetricsChanged;
+            _swapChainPanel.CompositionScaleChanged -= OnPanelCompositionScaleChanged;
+            try { SwapChainPanelInterop.SetSwapChain(_swapChainPanel, nint.Zero); } catch { }
+        }
+        else
+        {
+            _dispatcher.TryEnqueue(() =>
+            {
+                try
+                {
+                    _swapChainPanel.SizeChanged -= OnPanelMetricsChanged;
+                    _swapChainPanel.CompositionScaleChanged -= OnPanelCompositionScaleChanged;
+                    SwapChainPanelInterop.SetSwapChain(_swapChainPanel, nint.Zero);
+                }
+                catch { }
+            });
+        }
 
+        DetachEngineEvents();
+        await Task.Run(() => Engine.Dispose()).ConfigureAwait(false);
+    }
+
+    private void DetachEngineEvents()
+    {
         Engine.SwapChainChanged -= OnSwapChainChanged;
         Engine.PauseChanged -= OnPauseChanged;
         Engine.BufferingChanged -= OnBufferingChanged;
@@ -543,19 +675,6 @@ public class LocalMpvPane : IMediaPaneViewHost
         Engine.FileLoaded -= OnFileLoaded;
         Engine.TracksChanged -= OnTracksChanged;
         Engine.EndFile -= OnEndFile;
-
-        if (_dispatcher.HasThreadAccess)
-        {
-            try { SwapChainPanelInterop.SetSwapChain(_swapChainPanel, nint.Zero); } catch { }
-        }
-        else
-        {
-            _dispatcher.TryEnqueue(() =>
-            {
-                try { SwapChainPanelInterop.SetSwapChain(_swapChainPanel, nint.Zero); } catch { }
-            });
-        }
-
-        await Task.Run(() => Engine.Dispose()).ConfigureAwait(false);
+        Engine.AudioExclusiveFallbackOccurred -= OnAudioExclusiveFallbackOccurred;
     }
 }

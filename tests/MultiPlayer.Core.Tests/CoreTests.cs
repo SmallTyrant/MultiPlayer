@@ -435,4 +435,95 @@ public sealed class YouTubeAndStoreTests
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void SamiConverter_PreservesFontColorsAndInlineFormatting_AndAutoClosesUnclosedTags()
+    {
+        const string coloredSami = """
+        <SAMI>
+        <BODY>
+        <SYNC Start=1000><P Class=KRCC><font color=ffcc00><b>노란 굵은 대사</b></font><br><font color="#80DEEA">하늘색 미닫힘 대사
+        <SYNC Start=4000><P Class=KRCC>&nbsp;
+        <SYNC Start=5000><P Class=KRCC><FONT COLOR='yellow'><i>두 번째 컬러 대사</i></FONT>
+        </BODY>
+        </SAMI>
+        """;
+
+        string srt = SubtitleLoaderService.ConvertSamiToSrt(coloredSami);
+        Assert.Contains("<font color=\"#ffcc00\"><b>노란 굵은 대사</b></font>", srt);
+        Assert.Contains("<font color=\"#80DEEA\">하늘색 미닫힘 대사</font>", srt);
+        Assert.Contains("<font color=\"yellow\"><i>두 번째 컬러 대사</i></font>", srt);
+        Assert.DoesNotContain("&nbsp;", srt);
+    }
+
+    [Fact]
+    public void BuildFolderPlaylist_SortsEpisodesInNaturalNumericOrder()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "multiplayer-playlist-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            string ep1 = Path.Combine(tempDir, "Show_Ep1.mkv");
+            string ep2 = Path.Combine(tempDir, "Show_Ep2.mkv");
+            string ep10 = Path.Combine(tempDir, "Show_Ep10.mkv");
+            string sub = Path.Combine(tempDir, "Show_Ep1.srt");
+            File.WriteAllText(ep10, "");
+            File.WriteAllText(ep1, "");
+            File.WriteAllText(ep2, "");
+            File.WriteAllText(sub, "");
+
+            var playlist = SubtitleLoaderService.BuildFolderPlaylist(ep2);
+            Assert.Equal(3, playlist.Count);
+            Assert.Equal(ep1, playlist[0]);
+            Assert.Equal(ep2, playlist[1]);
+            Assert.Equal(ep10, playlist[2]);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task GeneralPlayerSettings_AndConcurrentPresetSaves_PersistAtomically()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "multiplayer-settings-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new JsonSettingsStore(tempDir);
+            var settings = new AppSettings
+            {
+                HolodexShowOnStartup = false,
+                AllowMultipleInstances = false,
+                AutoLoadFolderPlaylist = true,
+                PreferredAudioDevice = "wasapi/{1234-5678}",
+                EnableAudioBitstreamPassthrough = true
+            };
+            await store.SaveSettingsAsync(settings);
+
+            var reloaded = await store.LoadSettingsAsync();
+            Assert.False(reloaded.HolodexShowOnStartup);
+            Assert.False(reloaded.AllowMultipleInstances);
+            Assert.True(reloaded.AutoLoadFolderPlaylist);
+            Assert.Equal("wasapi/{1234-5678}", reloaded.PreferredAudioDevice);
+            Assert.True(reloaded.EnableAudioBitstreamPassthrough);
+
+            // Concurrent SavePresetAsync calls must not lose updates
+            var tasks = Enumerable.Range(1, 8).Select(i =>
+            {
+                var layout = new LayoutGridModel(new FakeMediaPane());
+                return store.SavePresetAsync(layout.ExportPreset($"Preset_{i}"));
+            });
+            await Task.WhenAll(tasks);
+
+            var presets = await store.LoadPresetsAsync();
+            Assert.Equal(8, presets.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }

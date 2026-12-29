@@ -73,16 +73,7 @@ public sealed class JsonSettingsStore
         await _ioLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!File.Exists(_presetsPath))
-                return [];
-
-            await using var stream = File.OpenRead(_presetsPath);
-            return await JsonSerializer.DeserializeAsync<List<MultiViewPreset>>(stream, JsonOptions, ct).ConfigureAwait(false)
-                ?? [];
-        }
-        catch
-        {
-            return [];
+            return await ReadPresetsUnlockedAsync(ct).ConfigureAwait(false);
         }
         finally
         {
@@ -93,39 +84,64 @@ public sealed class JsonSettingsStore
     public async Task SavePresetAsync(MultiViewPreset preset, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(preset);
-        var presets = await LoadPresetsAsync(ct).ConfigureAwait(false);
-        int idx = presets.FindIndex(p => string.Equals(p.Name, preset.Name, StringComparison.OrdinalIgnoreCase));
-        if (idx >= 0)
-            presets[idx] = preset;
-        else
-            presets.Add(preset);
-
-        await SavePresetsInternalAsync(presets, ct).ConfigureAwait(false);
-    }
-
-    public async Task DeletePresetAsync(string name, CancellationToken ct = default)
-    {
-        var presets = await LoadPresetsAsync(ct).ConfigureAwait(false);
-        presets.RemoveAll(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-        await SavePresetsInternalAsync(presets, ct).ConfigureAwait(false);
-    }
-
-    private async Task SavePresetsInternalAsync(List<MultiViewPreset> presets, CancellationToken ct)
-    {
         await _ioLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            string tempPath = _presetsPath + ".tmp";
-            await using (var stream = File.Create(tempPath))
-            {
-                await JsonSerializer.SerializeAsync(stream, presets, JsonOptions, ct).ConfigureAwait(false);
-            }
+            var presets = await ReadPresetsUnlockedAsync(ct).ConfigureAwait(false);
+            int idx = presets.FindIndex(p => string.Equals(p.Name, preset.Name, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0)
+                presets[idx] = preset;
+            else
+                presets.Add(preset);
 
-            File.Move(tempPath, _presetsPath, overwrite: true);
+            await WritePresetsUnlockedAsync(presets, ct).ConfigureAwait(false);
         }
         finally
         {
             _ioLock.Release();
         }
+    }
+
+    public async Task DeletePresetAsync(string name, CancellationToken ct = default)
+    {
+        await _ioLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var presets = await ReadPresetsUnlockedAsync(ct).ConfigureAwait(false);
+            presets.RemoveAll(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            await WritePresetsUnlockedAsync(presets, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
+    }
+
+    private async Task<List<MultiViewPreset>> ReadPresetsUnlockedAsync(CancellationToken ct)
+    {
+        if (!File.Exists(_presetsPath))
+            return [];
+
+        try
+        {
+            await using var stream = File.OpenRead(_presetsPath);
+            return await JsonSerializer.DeserializeAsync<List<MultiViewPreset>>(stream, JsonOptions, ct).ConfigureAwait(false)
+                ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private async Task WritePresetsUnlockedAsync(List<MultiViewPreset> presets, CancellationToken ct)
+    {
+        string tempPath = _presetsPath + ".tmp";
+        await using (var stream = File.Create(tempPath))
+        {
+            await JsonSerializer.SerializeAsync(stream, presets, JsonOptions, ct).ConfigureAwait(false);
+        }
+
+        File.Move(tempPath, _presetsPath, overwrite: true);
     }
 }

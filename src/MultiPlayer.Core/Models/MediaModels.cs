@@ -74,7 +74,15 @@ public enum VideoQualityCap
 public sealed record VideoTransformOptions(
     int RotationDegrees = 0,
     bool FlipHorizontal = false,
-    AspectRatioMode AspectRatio = AspectRatioMode.Auto);
+    AspectRatioMode AspectRatio = AspectRatioMode.Auto,
+    bool Deinterlace = false);
+
+public sealed record AudioDeviceInfo(
+    string Id,
+    string Description)
+{
+    public string DisplayName => string.IsNullOrWhiteSpace(Description) ? Id : Description;
+}
 
 public sealed record VideoQualityOptions(
     HwDecodeMode HwDecode = HwDecodeMode.Auto,

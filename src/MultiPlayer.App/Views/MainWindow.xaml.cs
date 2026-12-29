@@ -60,6 +60,8 @@ public sealed partial class MainWindow : Window
     private bool _startupHolodexInitialized;
     private string _activeDexOrg = "Hololive";
     private bool _launchedWithInitialFile;
+    private bool _canReturnToDexOnBack;
+    private bool _displaySleepPrevented;
     private VideoTransformOptions _transform = new();
     private TimeSpan _audioDelay = TimeSpan.Zero;
     private bool _cursorHidden;
@@ -129,6 +131,7 @@ public sealed partial class MainWindow : Window
         StartupHolodexView.VideoSelected += async (_, video) =>
         {
             HideStartupHolodex();
+            _canReturnToDexOnBack = true;
             var pref = _settings.PreferOfficialEmbedDefault
                 ? YouTubeEnginePreference.ForceWebView2
                 : YouTubeEnginePreference.AutoYtDlpFirst;
@@ -549,12 +552,24 @@ public sealed partial class MainWindow : Window
         _launchedWithInitialFile = true;
         HideStartupHolodex();
 
-        var mediaFiles = paths.Where(p => VideoExtensions.Contains(Path.GetExtension(p))).ToList();
+        var mediaFiles = paths
+            .Where(p => VideoExtensions.Contains(Path.GetExtension(p)))
+            .OrderBy(p => Path.GetFileName(p), NaturalStringComparer.Instance)
+            .ToList();
         if (mediaFiles.Count > 0)
         {
             _playlist.Clear();
-            _playlist.AddRange(mediaFiles);
-            _playlistIndex = 0;
+            if (mediaFiles.Count == 1 && _settings.AutoLoadFolderPlaylist)
+            {
+                var folderList = SubtitleLoaderService.BuildFolderPlaylist(mediaFiles[0], VideoExtensions);
+                _playlist.AddRange(folderList);
+                _playlistIndex = Math.Max(0, _playlist.FindIndex(p => string.Equals(p, mediaFiles[0], StringComparison.OrdinalIgnoreCase)));
+            }
+            else
+            {
+                _playlist.AddRange(mediaFiles);
+                _playlistIndex = 0;
+            }
             await OpenLocalFileInCellAsync(0, mediaFiles[0]);
         }
         else
@@ -618,6 +633,8 @@ public sealed partial class MainWindow : Window
                     return;
 
                 HideStartupHolodex();
+                if (_layout.Mode == ViewMode.Single && picked.CellIndex == 0)
+                    _canReturnToDexOnBack = true;
                 _layout.SetFocus(picked.CellIndex);
                 var pref = _settings.PreferOfficialEmbedDefault
                     ? YouTubeEnginePreference.ForceWebView2
@@ -659,6 +676,7 @@ public sealed partial class MainWindow : Window
     private LocalMpvPane CreateLocalMpvPane()
     {
         var pane = _paneFactory.CreateLocalMpv();
+        ConfigureMpvPaneCommonEvents(pane);
         AttachPaneEvents(pane);
         return pane;
     }
@@ -666,6 +684,7 @@ public sealed partial class MainWindow : Window
     private YtDlpMpvPane CreateYtDlpMpvPane()
     {
         var pane = _paneFactory.CreateYtDlpMpv();
+        ConfigureMpvPaneCommonEvents(pane);
         AttachPaneEvents(pane);
         pane.AutoFallbackToWebRequested += async (sender, reason) =>
         {
@@ -682,6 +701,38 @@ public sealed partial class MainWindow : Window
             }
         };
         return pane;
+    }
+
+    private void ConfigureMpvPaneCommonEvents(LocalMpvPane pane)
+    {
+        pane.ConfigureAudioHardware(
+            _settings.PreferredAudioDevice,
+            _layout?.Mode == ViewMode.Single && _settings.EnableAudioBitstreamPassthrough);
+        pane.AudioExclusiveFallbackOccurred += (_, msg) => ShowToast(msg);
+        pane.AutoSubtitleAttached += (_, subName) => ShowToast($"자막 자동 로드됨: {subName}");
+    }
+
+    private IReadOnlyList<AudioDeviceInfo> GetAvailableAudioDevices()
+    {
+        foreach (var cell in _layout.Cells)
+        {
+            if (cell.Pane is LocalMpvPane mpv)
+            {
+                return mpv.GetAudioDevices();
+            }
+        }
+
+        // Query a short-lived engine instance if currently on EmptySlot / Startup Holodex
+        try
+        {
+            using var probe = new MultiPlayer.Engine.Mpv.MpvEngine(_logger);
+            probe.Initialize(16, 16, AudioOutputMode.WasapiShared);
+            return probe.GetAudioDevices();
+        }
+        catch
+        {
+            return [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
+        }
     }
 
     private WebView2EmbedPane CreateWebView2Pane()
@@ -741,6 +792,17 @@ public sealed partial class MainWindow : Window
         UpdateBackToHolodexButtonVisibility();
         UpdateOscFromFocusedPane();
         UpdateAudioBadges();
+        UpdateDisplaySleepLock();
+    }
+
+    private void UpdateDisplaySleepLock()
+    {
+        bool anyPlaying = _layout?.Cells.Any(c => c.Pane.State == PanePlaybackState.Playing) == true;
+        if (anyPlaying != _displaySleepPrevented)
+        {
+            _displaySleepPrevented = anyPlaying;
+            WindowHelper.SetPreventDisplaySleep(anyPlaying);
+        }
     }
 
     private MultiViewHostControl CreateMultiViewHost()
@@ -991,6 +1053,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (_layout.Mode == ViewMode.Single && cellIndex == 0)
+        {
+            // Local file playback must never exit to Holodex on Esc / Mouse Back,
+            // and per-video transient sync/rotation offsets reset cleanly for the new movie.
+            _canReturnToDexOnBack = false;
+            _audioDelay = TimeSpan.Zero;
+            _settings.SubtitleStyle = _settings.SubtitleStyle with { Delay = TimeSpan.Zero };
+            _transform = _transform with { RotationDegrees = 0, FlipHorizontal = false };
+        }
+
         var source = new MediaSource(MediaSourceKind.LocalFile, filePath);
         TimeSpan? resumeAt = _settings.ResumePlayback
             ? await _resumeStore.GetResumePositionAsync(source)
@@ -1018,27 +1090,28 @@ public sealed partial class MainWindow : Window
             _settings.ManualYouTubeQualityOverride);
 
         await mpvPane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
+        await mpvPane.SetVideoTransformAsync(_transform);
         await mpvPane.LoadAsync(source, new MediaLoadOptions(resumeAt, quality, AutoPlay: true));
         await ApplyAudioPolicyToAllPanesAsync();
 
-        // Automatically detect and attach matching same-filename subtitles (.smi, .srt, .ssa, .ass, .lrc, .vtt, etc.)
-        var matchingSubs = SubtitleLoaderService.FindMatchingSubtitles(filePath);
-        if (matchingSubs.Count > 0)
-        {
-            _ = AttachMatchingSubtitlesDelayedAsync(mpvPane, matchingSubs);
-        }
-
         if (_layout.Mode == ViewMode.Single)
         {
-            if (!_playlist.Contains(filePath, StringComparer.OrdinalIgnoreCase))
+            int existingIdx = _playlist.FindIndex(p => string.Equals(p, filePath, StringComparison.OrdinalIgnoreCase));
+            if (existingIdx >= 0)
+            {
+                _playlistIndex = existingIdx;
+            }
+            else if (_settings.AutoLoadFolderPlaylist)
+            {
+                _playlist.Clear();
+                _playlist.AddRange(SubtitleLoaderService.BuildFolderPlaylist(filePath, VideoExtensions));
+                _playlistIndex = Math.Max(0, _playlist.FindIndex(p => string.Equals(p, filePath, StringComparison.OrdinalIgnoreCase)));
+            }
+            else
             {
                 _playlist.Clear();
                 _playlist.Add(filePath);
                 _playlistIndex = 0;
-            }
-            else
-            {
-                _playlistIndex = _playlist.FindIndex(p => string.Equals(p, filePath, StringComparison.OrdinalIgnoreCase));
             }
         }
 
@@ -1061,12 +1134,24 @@ public sealed partial class MainWindow : Window
         var files = await picker.PickMultipleFilesAsync();
         if (files is null || files.Count == 0) return;
 
-        var mediaPaths = files.Select(f => f.Path).Where(p => VideoExtensions.Contains(Path.GetExtension(p))).ToList();
+        var mediaPaths = files
+            .Select(f => f.Path)
+            .Where(p => VideoExtensions.Contains(Path.GetExtension(p)))
+            .OrderBy(p => Path.GetFileName(p), NaturalStringComparer.Instance)
+            .ToList();
         if (mediaPaths.Count > 0 && _layout.Mode == ViewMode.Single)
         {
             _playlist.Clear();
-            _playlist.AddRange(mediaPaths);
-            _playlistIndex = 0;
+            if (mediaPaths.Count == 1 && _settings.AutoLoadFolderPlaylist)
+            {
+                _playlist.AddRange(SubtitleLoaderService.BuildFolderPlaylist(mediaPaths[0], VideoExtensions));
+                _playlistIndex = Math.Max(0, _playlist.FindIndex(p => string.Equals(p, mediaPaths[0], StringComparison.OrdinalIgnoreCase)));
+            }
+            else
+            {
+                _playlist.AddRange(mediaPaths);
+                _playlistIndex = 0;
+            }
             await OpenLocalFileInCellAsync(cellIndex, mediaPaths[0]);
         }
         else
@@ -1081,9 +1166,14 @@ public sealed partial class MainWindow : Window
             .Select(c => (c.Pane.PaneId, c.Pane.AudioState, c.Pane.Kind != PaneKind.EmptySlot))
             .ToList();
 
+        bool allowBitstream = _layout.Mode == ViewMode.Single && _settings.EnableAudioBitstreamPassthrough;
         var directives = _audioPolicy.ComputeDirectives(_layout.TotalCells, inputs);
         foreach (var cell in _layout.Cells)
         {
+            if (cell.Pane is LocalMpvPane mpv)
+            {
+                mpv.ConfigureAudioHardware(_settings.PreferredAudioDevice, allowBitstream);
+            }
             if (directives.TryGetValue(cell.Pane.PaneId, out var directive))
             {
                 await cell.Pane.ApplyAudioDirectiveAsync(directive);
@@ -1115,27 +1205,6 @@ public sealed partial class MainWindow : Window
         {
             OscBar.UpdateAudioModeBadge(null);
             TopModeBadge.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private async Task AttachMatchingSubtitlesDelayedAsync(LocalMpvPane pane, IReadOnlyList<string> subtitlePaths)
-    {
-        try
-        {
-            // Brief wait so libmpv finishes initial file_loaded before attaching prepared external subtitles.
-            await Task.Delay(350);
-            if (pane.State == PanePlaybackState.Disposed) return;
-
-            // Load highest-priority matching subtitle (e.g., exact same filename .smi/.srt/.ssa/.lrc/.vtt)
-            // so legacy CP949 .smi/.lrc files are cleanly converted to UTF-8 and displayed immediately.
-            string primarySub = subtitlePaths[0];
-            await pane.AddExternalSubtitleAsync(primarySub);
-            await pane.SetSubtitleStyleAsync(_settings.SubtitleStyle);
-            ShowToast($"자막 자동 로드됨: {Path.GetFileName(primarySub)}");
-        }
-        catch (Exception ex)
-        {
-            _logger.Warn("Subtitles", $"Failed to auto-load matching subtitle: {ex.Message}");
         }
     }
 
@@ -1295,9 +1364,15 @@ public sealed partial class MainWindow : Window
     {
         if (_playlist.Count == 0) return;
         int next = _playlistIndex + delta;
-        if (next < 0 || next >= _playlist.Count) return;
+        if (next < 0 || next >= _playlist.Count)
+        {
+            ShowToast(delta > 0 ? "재생목록의 마지막 파일입니다." : "재생목록의 첫 번째 파일입니다.");
+            return;
+        }
         _playlistIndex = next;
-        await OpenLocalFileInCellAsync(_layout.FocusedCellIndex, _playlist[_playlistIndex]);
+        string nextFile = _playlist[_playlistIndex];
+        await OpenLocalFileInCellAsync(_layout.FocusedCellIndex, nextFile);
+        ShowToast($"재생 ({_playlistIndex + 1}/{_playlist.Count}): {Path.GetFileName(nextFile)}");
     }
 
     private void ToggleStatsOverlay()
@@ -1382,7 +1457,7 @@ public sealed partial class MainWindow : Window
 
     private async Task OpenSettingsDialogAsync()
     {
-        var dialog = new SettingsDialog(_settings) { XamlRoot = RootGrid.XamlRoot };
+        var dialog = new SettingsDialog(_settings, GetAvailableAudioDevices()) { XamlRoot = RootGrid.XamlRoot };
         var result = await dialog.ShowAsync();
         if (result != ContentDialogResult.Primary) return;
 
@@ -1394,6 +1469,12 @@ public sealed partial class MainWindow : Window
         _audioPolicy.EnableTwoPaneStereoPan = _settings.EnableTwoPaneStereoPan;
 
         await _settingsStore.SaveSettingsAsync(_settings);
+
+        // Immediately apply Startup Holodex visibility preference if currently idle on the startup screen
+        if (!_settings.HolodexShowOnStartup && _startupHolodexActive)
+        {
+            HideStartupHolodex();
+        }
 
         var quality = new VideoQualityOptions(
             _settings.HwDecodeMode,
@@ -1860,15 +1941,57 @@ public sealed partial class MainWindow : Window
             }
         }
         audioSub.Items.Add(new MenuFlyoutSeparator());
+        var audioDeviceSub = new MenuFlyoutSubItem { Text = "출력 장치 선택" };
+        string curDev = string.IsNullOrWhiteSpace(_settings.PreferredAudioDevice) ? "auto" : _settings.PreferredAudioDevice;
+        foreach (var dev in GetAvailableAudioDevices())
+        {
+            string devId = dev.Id;
+            var devItem = new ToggleMenuFlyoutItem
+            {
+                Text = dev.DisplayName,
+                IsChecked = string.Equals(curDev, devId, StringComparison.OrdinalIgnoreCase)
+            };
+            devItem.Click += async (_, _) =>
+            {
+                _settings.PreferredAudioDevice = devId;
+                await _settingsStore.SaveSettingsAsync(_settings);
+                await ApplyAudioPolicyToAllPanesAsync();
+                ShowToast($"오디오 출력 장치: {dev.DisplayName}");
+            };
+            audioDeviceSub.Items.Add(devItem);
+        }
+        audioSub.Items.Add(audioDeviceSub);
+
+        var bitstreamItem = new ToggleMenuFlyoutItem
+        {
+            Text = "HDMI / S/PDIF 비트스트림 패스스루 (AC3/DTS/TrueHD)",
+            IsChecked = _settings.EnableAudioBitstreamPassthrough,
+            IsEnabled = _layout.Mode == ViewMode.Single
+        };
+        bitstreamItem.Click += async (_, _) =>
+        {
+            _settings.EnableAudioBitstreamPassthrough = !_settings.EnableAudioBitstreamPassthrough;
+            await _settingsStore.SaveSettingsAsync(_settings);
+            await ApplyAudioPolicyToAllPanesAsync();
+            ShowToast(_settings.EnableAudioBitstreamPassthrough
+                ? "비트스트림 패스스루 활성화 (단일 모드)"
+                : "비트스트림 패스스루 해제");
+        };
+        audioSub.Items.Add(bitstreamItem);
+
+        audioSub.Items.Add(new MenuFlyoutSeparator());
         var audioDelayPlus = new MenuFlyoutItem { Text = "오디오 싱크 +100ms" };
         audioDelayPlus.Click += async (_, _) => { _audioDelay += TimeSpan.FromMilliseconds(100); await targetPane.SetAudioDelayAsync(_audioDelay); ShowToast($"오디오 싱크: {_audioDelay.TotalMilliseconds:0}ms"); };
         var audioDelayMinus = new MenuFlyoutItem { Text = "오디오 싱크 -100ms" };
         audioDelayMinus.Click += async (_, _) => { _audioDelay -= TimeSpan.FromMilliseconds(100); await targetPane.SetAudioDelayAsync(_audioDelay); ShowToast($"오디오 싱크: {_audioDelay.TotalMilliseconds:0}ms"); };
+        var audioDelayReset = new MenuFlyoutItem { Text = "오디오 싱크 초기화 (0ms)" };
+        audioDelayReset.Click += async (_, _) => { _audioDelay = TimeSpan.Zero; await targetPane.SetAudioDelayAsync(TimeSpan.Zero); ShowToast("오디오 싱크: 0ms (초기화)"); };
         audioSub.Items.Add(audioDelayPlus);
         audioSub.Items.Add(audioDelayMinus);
+        audioSub.Items.Add(audioDelayReset);
         flyout.Items.Add(audioSub);
 
-        // Subtitle submenu
+        // Subtitle submenu (Primary + Secondary Dual Subtitle)
         var subSub = new MenuFlyoutSubItem { Text = _localization.Get("MenuSubtitle") };
         var subOff = new ToggleMenuFlyoutItem { Text = "자막 끄기", IsChecked = targetPane.SubtitleTracks.All(t => !t.IsSelected) };
         subOff.Click += async (_, _) => await targetPane.SelectSubtitleTrackAsync(null);
@@ -1880,6 +2003,38 @@ public sealed partial class MainWindow : Window
             item.Click += async (_, _) => await targetPane.SelectSubtitleTrackAsync(id);
             subSub.Items.Add(item);
         }
+
+        // Secondary Subtitle (Dual Subtitle at top of screen)
+        var dualSubMenu = new MenuFlyoutSubItem { Text = "이중 자막 (상단 보조 자막)" };
+        var dualSubOff = new ToggleMenuFlyoutItem
+        {
+            Text = "보조 자막 끄기",
+            IsChecked = targetPane.SecondarySubtitleTrackId is null
+        };
+        dualSubOff.Click += async (_, _) =>
+        {
+            await targetPane.SelectSecondarySubtitleTrackAsync(null);
+            ShowToast("보조 자막 꺼짐");
+        };
+        dualSubMenu.Items.Add(dualSubOff);
+        foreach (var tr in targetPane.SubtitleTracks)
+        {
+            int id = tr.Id;
+            var dualItem = new ToggleMenuFlyoutItem
+            {
+                Text = tr.DisplayName,
+                IsChecked = targetPane.SecondarySubtitleTrackId == id,
+                IsEnabled = !tr.IsSelected
+            };
+            dualItem.Click += async (_, _) =>
+            {
+                await targetPane.SelectSecondarySubtitleTrackAsync(id);
+                ShowToast($"이중 자막(상단) 활성화: {tr.DisplayName}");
+            };
+            dualSubMenu.Items.Add(dualItem);
+        }
+        subSub.Items.Add(new MenuFlyoutSeparator());
+        subSub.Items.Add(dualSubMenu);
         subSub.Items.Add(new MenuFlyoutSeparator());
         var subDelayPlus = new MenuFlyoutItem { Text = "자막 싱크 +100ms (>)" };
         subDelayPlus.Click += async (_, _) => await AdjustSubtitleDelayAsync(+100, targetPane);
@@ -1942,12 +2097,20 @@ public sealed partial class MainWindow : Window
             _transform = _transform with { FlipHorizontal = !_transform.FlipHorizontal };
             await targetPane.SetVideoTransformAsync(_transform);
         };
+        var deinterlaceItem = new ToggleMenuFlyoutItem { Text = "디인터레이싱 (D)", IsChecked = _transform.Deinterlace };
+        deinterlaceItem.Click += async (_, _) =>
+        {
+            _transform = _transform with { Deinterlace = !_transform.Deinterlace };
+            await targetPane.SetVideoTransformAsync(_transform);
+            ShowToast(_transform.Deinterlace ? "디인터레이싱: 켜짐" : "디인터레이싱: 꺼짐");
+        };
         var abItem = new MenuFlyoutItem { Text = "A-B 구간 반복 (L)" };
         abItem.Click += async (_, _) => await CycleAbLoopAsync();
         var screenshotItem = new MenuFlyoutItem { Text = "무손실 PNG 스크린샷 (S)" };
         screenshotItem.Click += async (_, _) => await CaptureScreenshotAsync();
         videoSub.Items.Add(rotateItem);
         videoSub.Items.Add(flipItem);
+        videoSub.Items.Add(deinterlaceItem);
         videoSub.Items.Add(abItem);
         videoSub.Items.Add(screenshotItem);
         flyout.Items.Add(videoSub);
@@ -2094,6 +2257,12 @@ public sealed partial class MainWindow : Window
         {
             WindowHelper.SetCursorVisible(true);
             _cursorHidden = false;
+        }
+
+        if (_displaySleepPrevented)
+        {
+            _displaySleepPrevented = false;
+            WindowHelper.SetPreventDisplaySleep(false);
         }
 
         ResetOscHideTimer();
@@ -2270,6 +2439,7 @@ public sealed partial class MainWindow : Window
 
     private void OnPaneStateChanged(object? sender, PanePlaybackState state)
     {
+        DispatcherQueue.TryEnqueue(UpdateDisplaySleepLock);
         if (ReferenceEquals(sender, FocusedPane))
         {
             UpdateOscFromFocusedPane();
@@ -2302,13 +2472,18 @@ public sealed partial class MainWindow : Window
         ShowChrome();
     }
 
+    private bool CanReturnToStartupDexOnBackNavigation() =>
+        !_startupHolodexActive &&
+        _layout.Mode == ViewMode.Single &&
+        _canReturnToDexOnBack &&
+        FocusedPane.Source?.Kind == MediaSourceKind.YouTubeUrl;
+
     private async void RootGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         var props = e.GetCurrentPoint(RootGrid).Properties;
         if (props.PointerUpdateKind != PointerUpdateKind.XButton1Pressed && !props.IsXButton1Pressed)
             return;
 
-        // When already inside the Holodex browser or Chat WebView, let WebView handle Back normally.
         if (_startupHolodexActive)
             return;
         if (e.OriginalSource is DependencyObject src && IsDescendantOf(src, ChatPanel))
@@ -2321,7 +2496,14 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (_layout.Mode == ViewMode.Single || _layout.MaximizedCellIndex is not null)
+        if (_layout.Mode == ViewMode.MultiView && _layout.MaximizedCellIndex is not null)
+        {
+            e.Handled = true;
+            await ReturnToStartupHolodexAsync();
+            return;
+        }
+
+        if (CanReturnToStartupDexOnBackNavigation())
         {
             e.Handled = true;
             await ReturnToStartupHolodexAsync();
@@ -2334,6 +2516,12 @@ public sealed partial class MainWindow : Window
         {
             WindowHelper.SetCursorVisible(true);
             _cursorHidden = false;
+        }
+
+        if (_displaySleepPrevented)
+        {
+            _displaySleepPrevented = false;
+            WindowHelper.SetPreventDisplaySleep(false);
         }
     }
 
@@ -2425,7 +2613,7 @@ public sealed partial class MainWindow : Window
             {
                 var found = Directory.EnumerateFiles(folder.Path, "*.*", SearchOption.TopDirectoryOnly)
                     .Where(p => VideoExtensions.Contains(Path.GetExtension(p)))
-                    .OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
+                    .OrderBy(p => Path.GetFileName(p), NaturalStringComparer.Instance);
                 videoFiles.AddRange(found);
             }
         }
@@ -2438,11 +2626,20 @@ public sealed partial class MainWindow : Window
 
         if (videoFiles.Count > 0)
         {
+            videoFiles.Sort((a, b) => NaturalStringComparer.Instance.Compare(Path.GetFileName(a), Path.GetFileName(b)));
             if (_layout.Mode == ViewMode.Single)
             {
                 _playlist.Clear();
-                _playlist.AddRange(videoFiles);
-                _playlistIndex = 0;
+                if (videoFiles.Count == 1 && _settings.AutoLoadFolderPlaylist)
+                {
+                    _playlist.AddRange(SubtitleLoaderService.BuildFolderPlaylist(videoFiles[0], VideoExtensions));
+                    _playlistIndex = Math.Max(0, _playlist.FindIndex(p => string.Equals(p, videoFiles[0], StringComparison.OrdinalIgnoreCase)));
+                }
+                else
+                {
+                    _playlist.AddRange(videoFiles);
+                    _playlistIndex = 0;
+                }
             }
             await OpenLocalFileInCellAsync(_layout.FocusedCellIndex, videoFiles[0]);
         }
@@ -2548,29 +2745,39 @@ public sealed partial class MainWindow : Window
                 break;
 
             case VirtualKey.Escape:
-                if (WindowHelper.IsFullscreen(this))
-                {
-                    ToggleFullscreen();
-                    e.Handled = true;
-                }
-                else if (!_startupHolodexActive && (_layout.Mode == ViewMode.Single || _layout.MaximizedCellIndex is not null))
-                {
-                    await ReturnToStartupHolodexAsync();
-                    e.Handled = true;
-                }
-                break;
-
             case VirtualKey.GoBack:
                 if (WindowHelper.IsFullscreen(this))
                 {
                     ToggleFullscreen();
                     e.Handled = true;
                 }
-                else if (!_startupHolodexActive && (_layout.Mode == ViewMode.Single || _layout.MaximizedCellIndex is not null))
+                else if (_layout.Mode == ViewMode.MultiView && _layout.MaximizedCellIndex is not null)
                 {
                     await ReturnToStartupHolodexAsync();
                     e.Handled = true;
                 }
+                else if (CanReturnToStartupDexOnBackNavigation())
+                {
+                    await ReturnToStartupHolodexAsync();
+                    e.Handled = true;
+                }
+                break;
+
+            case VirtualKey.PageUp:
+                await PlayPlaylistDeltaAsync(-1);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.PageDown:
+                await PlayPlaylistDeltaAsync(+1);
+                e.Handled = true;
+                break;
+
+            case VirtualKey.D when !ctrl && !alt:
+                _transform = _transform with { Deinterlace = !_transform.Deinterlace };
+                await FocusedPane.SetVideoTransformAsync(_transform);
+                ShowToast(_transform.Deinterlace ? "디인터레이싱: 켜짐" : "디인터레이싱: 꺼짐");
+                e.Handled = true;
                 break;
 
             case VirtualKey.O when ctrl:
@@ -2609,28 +2816,28 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 break;
 
-            case (VirtualKey)190: // '.' or '>' (Shift + '.')
-                // Never pause playback while adjusting subtitle sync:
-                // '>' (Shift+.) always adjusts sync; plain '.' adjusts sync while playing, and frame-steps only when paused.
-                if (shift || FocusedPane.State == PanePlaybackState.Playing)
+            case (VirtualKey)190: // '.' (frame step) vs '>' = Shift + '.' (subtitle sync)
+                if (shift)
                 {
-                    await AdjustSubtitleDelayAsync(ctrl ? +100 : +500);
+                    await AdjustSubtitleDelayAsync(ctrl ? +500 : +100);
                 }
                 else
                 {
                     await FocusedPane.StepFrameAsync(+1);
+                    ShowToast("다음 프레임 (+1f)");
                 }
                 e.Handled = true;
                 break;
 
-            case (VirtualKey)188: // ',' or '<' (Shift + ',')
-                if (shift || FocusedPane.State == PanePlaybackState.Playing)
+            case (VirtualKey)188: // ',' (frame step) vs '<' = Shift + ',' (subtitle sync)
+                if (shift)
                 {
-                    await AdjustSubtitleDelayAsync(ctrl ? -100 : -500);
+                    await AdjustSubtitleDelayAsync(ctrl ? -500 : -100);
                 }
                 else
                 {
                     await FocusedPane.StepFrameAsync(-1);
+                    ShowToast("이전 프레임 (-1f)");
                 }
                 e.Handled = true;
                 break;
@@ -2661,6 +2868,12 @@ public sealed partial class MainWindow : Window
         {
             WindowHelper.SetCursorVisible(true);
             _cursorHidden = false;
+        }
+
+        if (_displaySleepPrevented)
+        {
+            _displaySleepPrevented = false;
+            WindowHelper.SetPreventDisplaySleep(false);
         }
 
         // Snapshot resume positions synchronously on UI thread, then persist on ThreadPool

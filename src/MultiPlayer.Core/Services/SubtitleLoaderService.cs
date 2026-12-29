@@ -6,13 +6,69 @@ using System.Text.RegularExpressions;
 
 namespace MultiPlayer.Core.Services;
 
+public sealed class NaturalStringComparer : IComparer<string>
+{
+    public static readonly NaturalStringComparer Instance = new();
+
+    public int Compare(string? x, string? y)
+    {
+        if (ReferenceEquals(x, y)) return 0;
+        if (x is null) return -1;
+        if (y is null) return 1;
+
+        int ix = 0, iy = 0;
+        while (ix < x.Length && iy < y.Length)
+        {
+            if (char.IsDigit(x[ix]) && char.IsDigit(y[iy]))
+            {
+                int startX = ix, startY = iy;
+                while (ix < x.Length && x[ix] == '0') ix++;
+                while (iy < y.Length && y[iy] == '0') iy++;
+
+                int sigStartX = ix, sigStartY = iy;
+                while (ix < x.Length && char.IsDigit(x[ix])) ix++;
+                while (iy < y.Length && char.IsDigit(y[iy])) iy++;
+
+                int sigLenX = ix - sigStartX;
+                int sigLenY = iy - sigStartY;
+                if (sigLenX != sigLenY)
+                    return sigLenX.CompareTo(sigLenY);
+
+                for (int k = 0; k < sigLenX; k++)
+                {
+                    int digitCmp = x[sigStartX + k].CompareTo(y[sigStartY + k]);
+                    if (digitCmp != 0) return digitCmp;
+                }
+
+                // Tie-breaker for leading zeros (e.g., "01" vs "1")
+                int totalLenX = ix - startX;
+                int totalLenY = iy - startY;
+                if (totalLenX != totalLenY)
+                    return totalLenX.CompareTo(totalLenY);
+            }
+            else
+            {
+                int cmp = char.ToUpperInvariant(x[ix]).CompareTo(char.ToUpperInvariant(y[iy]));
+                if (cmp != 0) return cmp;
+                ix++;
+                iy++;
+            }
+        }
+
+        return x.Length.CompareTo(y.Length);
+    }
+}
+
 /// <summary>
 /// Discovers matching external subtitles (.smi, .sami, .srt, .ssa, .ass, .lrc, .vtt, .sub, .idx, .sup, .pgs)
-/// alongside a video file and converts SAMI (.smi) / LRC (.lrc) / legacy CP949-encoded text subtitles
-/// into clean UTF-8 SRT files so libmpv renders Korean & international subtitles accurately.
+/// alongside a video file and converts SAMI (.smi, preserving &lt;font color&gt; styling!) / LRC (.lrc) /
+/// legacy CP949-encoded text subtitles into clean UTF-8 SRT files so libmpv renders subtitles accurately.
 /// </summary>
 public static partial class SubtitleLoaderService
 {
+    private const long MaxTextSubtitleBytes = 25 * 1024 * 1024; // 25 MB safety cap against malformed inputs
+    private static int _tempCleanupExecuted;
+
     public static readonly HashSet<string> SupportedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".srt", ".smi", ".sami", ".ass", ".ssa", ".vtt", ".lrc", ".sub", ".idx", ".sup", ".pgs"
@@ -23,25 +79,40 @@ public static partial class SubtitleLoaderService
         ".ass", ".ssa", ".srt", ".smi", ".sami", ".vtt", ".lrc", ".sub", ".sup", ".pgs"
     ];
 
-    [GeneratedRegex(@"<SYNC\s+[^>]*Start\s*=\s*['""]?(?<ms>\d+)['""]?[^>]*>(?<body>.*?)(?=<SYNC\s+|$)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled)]
+    [GeneratedRegex(@"<SYNC\s+[^>]*Start\s*=\s*['""]?(?<ms>\d+)['""]?[^>]*>(?<body>.*?)(?=<SYNC\s+|$)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, matchTimeoutMilliseconds: 2500)]
     private static partial Regex SamiSyncRegex();
 
-    [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
     private static partial Regex HtmlBrRegex();
 
-    [GeneratedRegex(@"<[^>]+>", RegexOptions.Compiled)]
+    [GeneratedRegex(@"<font\b[^>]*\bcolor\s*=\s*['""]?(?<color>#[0-9a-fA-F]{3,8}|[0-9a-fA-F]{6}|[a-zA-Z]{2,24})['""]?[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
+    private static partial Regex SamiFontColorOpenRegex();
+
+    [GeneratedRegex(@"</font\s*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
+    private static partial Regex SamiFontCloseRegex();
+
+    [GeneratedRegex(@"<(?<slash>/?)(?<tag>[biu])\s*>", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
+    private static partial Regex SamiInlineStyleTagRegex();
+
+    [GeneratedRegex(@"<rt\b[^>]*>.*?</rt\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
+    private static partial Regex SamiRubyTextRegex();
+
+    [GeneratedRegex(@"<[^>]+>", RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
     private static partial Regex HtmlTagRegex();
 
-    [GeneratedRegex(@"\[(?<m>\d{1,3}):(?<s>\d{1,2})(?:[\.:](?<f>\d{1,3}))?\]", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^[0-9a-fA-F]{6}$", RegexOptions.Compiled)]
+    private static partial Regex BareHex6ColorRegex();
+
+    [GeneratedRegex(@"\[(?<m>\d{1,3}):(?<s>\d{1,2})(?:[\.:](?<f>\d{1,3}))?\]", RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
     private static partial Regex LrcTimestampRegex();
 
-    [GeneratedRegex(@"[\[\(\{][^\]\)\}]*[\]\)\}]", RegexOptions.Compiled)]
+    [GeneratedRegex(@"[\[\(\{][^\]\)\}]*[\]\)\}]", RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
     private static partial Regex BracketGroupRegex();
 
-    [GeneratedRegex(@"\b(?:19\d\d|20\d\d|480p|720p|1080p|1440p|2160p|4k|8k|1280x720|1920x1080|3840x2160|x264|x265|h264|h265|hevc|av1|aac|flac|10bit|8bit|raw)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"\b(?:19\d\d|20\d\d|480p|720p|1080p|1440p|2160p|4k|8k|1280x720|1920x1080|3840x2160|x264|x265|h264|h265|hevc|av1|aac|flac|10bit|8bit|raw)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
     private static partial Regex TechnicalNoiseRegex();
 
-    [GeneratedRegex(@"(?:s\d{1,2}\s*e|ep\.?\s*|episode\s*|#\s*|-\s*|\b)(?<ep>\d{1,3})(?:\s*화|\s*회|\s*話|\b)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?:s\d{1,2}\s*e|ep\.?\s*|episode\s*|#\s*|-\s*|\b)(?<ep>\d{1,3})(?:\s*화|\s*회|\s*話|\b)", RegexOptions.IgnoreCase | RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
     private static partial Regex EpisodeNumberRegex();
 
     private static readonly HashSet<string> VideoFileExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -54,12 +125,41 @@ public static partial class SubtitleLoaderService
         !string.IsNullOrWhiteSpace(filePath) && SupportedExtensions.Contains(Path.GetExtension(filePath));
 
     /// <summary>
-    /// Finds external subtitle files matching the video using 4-tier smart matching:
-    /// 0) Exact same filename
-    /// 1) Prefix match (e.g., movie.ko.srt)
-    /// 2) High normalized fuzzy similarity (e.g., [Leopard-Raws] vs [Leopard-Raw]) with episode-number safety
-    /// 3) Episode number match or natural-order sequential pairing within the same folder
+    /// Builds a naturally sorted playlist (`1화 -> 2화 -> 10화`) of all sibling media files
+    /// in the same directory as <paramref name="openedFilePath"/> so single-file opens automatically
+    /// support Previous/Next (`PgUp`/`PgDn`) and automatic next-episode playback.
     /// </summary>
+    public static IReadOnlyList<string> BuildFolderPlaylist(string openedFilePath, IReadOnlySet<string>? allowedExtensions = null)
+    {
+        if (string.IsNullOrWhiteSpace(openedFilePath))
+            return [];
+
+        var extSet = allowedExtensions ?? VideoFileExtensions;
+        string? dir = Path.GetDirectoryName(openedFilePath);
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            return [openedFilePath];
+
+        try
+        {
+            var files = Directory.EnumerateFiles(dir)
+                .Where(f => extSet.Contains(Path.GetExtension(f)))
+                .OrderBy(f => Path.GetFileName(f), NaturalStringComparer.Instance)
+                .ToList();
+
+            if (!files.Any(f => string.Equals(f, openedFilePath, StringComparison.OrdinalIgnoreCase)))
+            {
+                files.Add(openedFilePath);
+                files.Sort((a, b) => NaturalStringComparer.Instance.Compare(Path.GetFileName(a), Path.GetFileName(b)));
+            }
+
+            return files;
+        }
+        catch
+        {
+            return [openedFilePath];
+        }
+    }
+
     public static IReadOnlyList<string> FindMatchingSubtitles(string videoFilePath)
     {
         if (string.IsNullOrWhiteSpace(videoFilePath) || !File.Exists(videoFilePath))
@@ -122,7 +222,6 @@ public static partial class SubtitleLoaderService
             }
 
             int? subEp = ExtractEpisodeNumber(subBase);
-            // Critical guard: never pair Episode 01 video with Episode 02 subtitle even if 98% of the string matches!
             if (videoEp.HasValue && subEp.HasValue && videoEp.Value != subEp.Value)
                 continue;
 
@@ -156,17 +255,16 @@ public static partial class SubtitleLoaderService
         }
 
         // Tier 4: Sequential natural-order pairing inside the same folder
-        // (e.g., 1st video <-> 1st subtitle, 2nd video <-> 2nd subtitle)
         try
         {
             var sameDirVideos = Directory.EnumerateFiles(dir)
                 .Where(f => VideoFileExtensions.Contains(Path.GetExtension(f)))
-                .OrderBy(f => f, NaturalStringComparer.Instance)
+                .OrderBy(f => Path.GetFileName(f), NaturalStringComparer.Instance)
                 .ToList();
 
             var sameDirSubs = Directory.EnumerateFiles(dir)
                 .Where(f => SupportedExtensions.Contains(Path.GetExtension(f)))
-                .OrderBy(f => f, NaturalStringComparer.Instance)
+                .OrderBy(f => Path.GetFileName(f), NaturalStringComparer.Instance)
                 .ToList();
 
             int videoIdx = sameDirVideos.FindIndex(f => string.Equals(f, videoFilePath, StringComparison.OrdinalIgnoreCase));
@@ -185,41 +283,52 @@ public static partial class SubtitleLoaderService
         if (string.IsNullOrWhiteSpace(filenameWithoutExt))
             return null;
 
-        // Remove bracketed tags like [Leopard-Raws] and (MX 1280x720 x264 AAC) first.
-        string stripped = BracketGroupRegex().Replace(filenameWithoutExt, " ");
-        stripped = TechnicalNoiseRegex().Replace(stripped, " ");
-
-        var matches = EpisodeNumberRegex().Matches(stripped);
-        if (matches.Count > 0)
+        try
         {
-            // Prefer the last matched episode-like number (e.g., "Show 2 - 01" -> 1)
-            for (int i = matches.Count - 1; i >= 0; i--)
-            {
-                if (int.TryParse(matches[i].Groups["ep"].Value, out int num))
-                    return num;
-            }
-        }
+            string stripped = BracketGroupRegex().Replace(filenameWithoutExt, " ");
+            stripped = TechnicalNoiseRegex().Replace(stripped, " ");
 
-        // Fallback: check inside original filename after removing technical noise (e.g., "[01].smi")
-        string cleanedOrig = TechnicalNoiseRegex().Replace(filenameWithoutExt, " ");
-        var origMatches = EpisodeNumberRegex().Matches(cleanedOrig);
-        if (origMatches.Count > 0 && int.TryParse(origMatches[^1].Groups["ep"].Value, out int fallbackEp))
-            return fallbackEp;
+            var matches = EpisodeNumberRegex().Matches(stripped);
+            if (matches.Count > 0)
+            {
+                for (int i = matches.Count - 1; i >= 0; i--)
+                {
+                    if (int.TryParse(matches[i].Groups["ep"].Value, out int num))
+                        return num;
+                }
+            }
+
+            string cleanedOrig = TechnicalNoiseRegex().Replace(filenameWithoutExt, " ");
+            var origMatches = EpisodeNumberRegex().Matches(cleanedOrig);
+            if (origMatches.Count > 0 && int.TryParse(origMatches[^1].Groups["ep"].Value, out int fallbackEp))
+                return fallbackEp;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
 
         return null;
     }
 
     private static string NormalizeTitleForSimilarity(string raw)
     {
-        string noBrackets = BracketGroupRegex().Replace(raw, " ");
-        string noNoise = TechnicalNoiseRegex().Replace(noBrackets, " ");
-        var sb = new StringBuilder(noNoise.Length);
-        foreach (char c in noNoise.ToLowerInvariant())
+        try
         {
-            sb.Append(char.IsLetterOrDigit(c) ? c : ' ');
-        }
+            string noBrackets = BracketGroupRegex().Replace(raw, " ");
+            string noNoise = TechnicalNoiseRegex().Replace(noBrackets, " ");
+            var sb = new StringBuilder(noNoise.Length);
+            foreach (char c in noNoise.ToLowerInvariant())
+            {
+                sb.Append(char.IsLetterOrDigit(c) ? c : ' ');
+            }
 
-        return string.Join(' ', sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+            return string.Join(' ', sb.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return raw.ToLowerInvariant();
+        }
     }
 
     private static double ComputeSimilarity(string a, string b)
@@ -258,45 +367,6 @@ public static partial class SubtitleLoaderService
         return prev[m];
     }
 
-    private sealed class NaturalStringComparer : IComparer<string>
-    {
-        public static readonly NaturalStringComparer Instance = new();
-
-        public int Compare(string? x, string? y)
-        {
-            if (ReferenceEquals(x, y)) return 0;
-            if (x is null) return -1;
-            if (y is null) return 1;
-
-            int ix = 0, iy = 0;
-            while (ix < x.Length && iy < y.Length)
-            {
-                if (char.IsDigit(x[ix]) && char.IsDigit(y[iy]))
-                {
-                    long nx = 0, ny = 0;
-                    while (ix < x.Length && char.IsDigit(x[ix])) { nx = nx * 10 + (x[ix] - '0'); ix++; }
-                    while (iy < y.Length && char.IsDigit(y[iy])) { ny = ny * 10 + (y[iy] - '0'); iy++; }
-                    int cmp = nx.CompareTo(ny);
-                    if (cmp != 0) return cmp;
-                }
-                else
-                {
-                    int cmp = char.ToUpperInvariant(x[ix]).CompareTo(char.ToUpperInvariant(y[iy]));
-                    if (cmp != 0) return cmp;
-                    ix++;
-                    iy++;
-                }
-            }
-
-            return x.Length.CompareTo(y.Length);
-        }
-    }
-
-    /// <summary>
-    /// Prepares a subtitle file for libmpv: converts .smi/.sami and .lrc to clean UTF-8 .srt,
-    /// and ensures non-UTF-8 (e.g., CP949/EUC-KR) text subtitles are decoded cleanly to UTF-8.
-    /// Binary bitmap subtitles (.sup/.pgs/.idx/.sub) are returned as-is.
-    /// </summary>
     public static string PrepareSubtitleForPlayback(string subtitlePath)
     {
         if (string.IsNullOrWhiteSpace(subtitlePath) || !File.Exists(subtitlePath))
@@ -306,8 +376,17 @@ public static partial class SubtitleLoaderService
         if (ext is ".sup" or ".pgs" or ".idx" or ".sub")
             return subtitlePath;
 
+        if (Interlocked.Exchange(ref _tempCleanupExecuted, 1) == 0)
+        {
+            CleanupStaleTempSubtitles();
+        }
+
         try
         {
+            var info = new FileInfo(subtitlePath);
+            if (info.Length > MaxTextSubtitleBytes)
+                return subtitlePath;
+
             byte[] rawBytes = File.ReadAllBytes(subtitlePath);
             string text = DecodeSubtitleBytes(rawBytes);
 
@@ -325,7 +404,6 @@ public static partial class SubtitleLoaderService
             }
             else if (!IsValidUtf8(rawBytes))
             {
-                // Re-encode legacy CP949/UTF-16 .srt/.ssa/.ass/.vtt into clean UTF-8 for libmpv.
                 return WriteTempSubtitle(subtitlePath, ext, text);
             }
         }
@@ -337,9 +415,16 @@ public static partial class SubtitleLoaderService
         return subtitlePath;
     }
 
+    /// <summary>
+    /// Converts SAMI (.smi) subtitles to SubRip (.srt), preserving &lt;font color="..."&gt; and &lt;b&gt;/&lt;i&gt;/&lt;u&gt;
+    /// inline styling supported by libmpv/libass while safely closing unclosed tags per cue.
+    /// </summary>
     public static string ConvertSamiToSrt(string samiText)
     {
         if (string.IsNullOrWhiteSpace(samiText)) return string.Empty;
+
+        const char TokOpen = '\uFFF9';
+        const char TokClose = '\uFFFB';
 
         var cues = new List<(long StartMs, string Text)>();
         foreach (Match m in SamiSyncRegex().Matches(samiText))
@@ -349,6 +434,43 @@ public static partial class SubtitleLoaderService
 
             string body = m.Groups["body"].Value;
             body = HtmlBrRegex().Replace(body, "\n");
+            body = SamiRubyTextRegex().Replace(body, string.Empty);
+
+            int openFonts = 0;
+            body = SamiFontColorOpenRegex().Replace(body, match =>
+            {
+                string rawColor = match.Groups["color"].Value.Trim();
+                if (BareHex6ColorRegex().IsMatch(rawColor))
+                    rawColor = "#" + rawColor;
+                openFonts++;
+                return $"{TokOpen}font color=\"{rawColor}\"{TokClose}";
+            });
+
+            body = SamiFontCloseRegex().Replace(body, _ =>
+            {
+                if (openFonts <= 0) return string.Empty;
+                openFonts--;
+                return $"{TokOpen}/font{TokClose}";
+            });
+
+            var openInlineStack = new List<string>();
+            body = SamiInlineStyleTagRegex().Replace(body, match =>
+            {
+                string tag = match.Groups["tag"].Value.ToLowerInvariant();
+                bool isClose = match.Groups["slash"].Value == "/";
+                if (!isClose)
+                {
+                    openInlineStack.Add(tag);
+                    return $"{TokOpen}{tag}{TokClose}";
+                }
+
+                int idx = openInlineStack.LastIndexOf(tag);
+                if (idx < 0) return string.Empty;
+                openInlineStack.RemoveAt(idx);
+                return $"{TokOpen}/{tag}{TokClose}";
+            });
+
+            // Strip remaining SAMI tags (<P Class=KRCC>, <span>, etc.)
             body = HtmlTagRegex().Replace(body, string.Empty);
             body = WebUtility.HtmlDecode(body);
 
@@ -360,7 +482,29 @@ public static partial class SubtitleLoaderService
                 .Where(l => !string.IsNullOrWhiteSpace(l))
                 .ToList();
 
-            string cleaned = string.Join("\n", lines);
+            string cleaned = string.Join("\n", lines)
+                .Replace(TokOpen, '<')
+                .Replace(TokClose, '>');
+
+            // Verify there is visible text besides markup tags (so empty &nbsp; clear-cues stay empty!)
+            string plainCheck = HtmlTagRegex().Replace(cleaned, string.Empty).Trim('\u00A0', ' ', '\t', '\r', '\n');
+            if (string.IsNullOrWhiteSpace(plainCheck))
+            {
+                cues.Add((startMs, string.Empty));
+                continue;
+            }
+
+            // Close any unclosed inline style / font tags at the end of the cue
+            for (int i = openInlineStack.Count - 1; i >= 0; i--)
+            {
+                cleaned += $"</{openInlineStack[i]}>";
+            }
+            while (openFonts > 0)
+            {
+                cleaned += "</font>";
+                openFonts--;
+            }
+
             cues.Add((startMs, cleaned));
         }
 
@@ -455,6 +599,26 @@ public static partial class SubtitleLoaderService
         return sb.ToString();
     }
 
+    private static void CleanupStaleTempSubtitles()
+    {
+        try
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "MultiPlayer", "subs");
+            if (!Directory.Exists(tempDir)) return;
+            DateTime cutoff = DateTime.UtcNow.AddDays(-7);
+            foreach (string file in Directory.EnumerateFiles(tempDir))
+            {
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(file) < cutoff)
+                        File.Delete(file);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
     private static string DecodeSubtitleBytes(byte[] bytes)
     {
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
@@ -469,7 +633,6 @@ public static partial class SubtitleLoaderService
 
         try
         {
-            // CodePagesEncodingProvider is registered at app startup; fallback gracefully if unavailable.
             return Encoding.GetEncoding(949).GetString(bytes);
         }
         catch
