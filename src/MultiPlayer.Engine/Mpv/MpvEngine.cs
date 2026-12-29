@@ -17,7 +17,9 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
     private Task? _eventLoopTask;
     private bool _disposed;
     private nint _lastSwapChain;
-    private bool _currentAudioExclusive;
+    private volatile bool _currentAudioExclusive;
+    private string? _currentAudioDevice;
+    private bool? _currentBitstreamEnabled;
     private string? _pendingExternalAudioUrl;
 
     public MpvEngine(IAppLogger logger)
@@ -407,12 +409,38 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
         }
     }
 
-    public void AddExternalSubtitle(string filePath, bool selectImmediately = true)
+    public void AddExternalSubtitle(string filePath, bool selectImmediately = true, bool alreadyPrepared = false)
     {
         var handle = GetValidHandle();
         if (handle is null) return;
-        string prepared = SubtitleLoaderService.PrepareSubtitleForPlayback(filePath);
+        string prepared = alreadyPrepared ? filePath : SubtitleLoaderService.PrepareSubtitleForPlayback(filePath);
         MpvNative.Command(handle, "sub-add", prepared, selectImmediately ? "select" : "auto");
+    }
+
+    public static IReadOnlyList<AudioDeviceInfo> ProbeAudioDevices(IAppLogger logger)
+    {
+        nint raw = MpvNative.mpv_create();
+        if (raw == nint.Zero)
+            return [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
+
+        using var handle = new MpvSafeHandle(raw);
+        try
+        {
+            MpvNative.mpv_set_option_string(handle, "vo", "null");
+            MpvNative.mpv_set_option_string(handle, "ao", "wasapi");
+            MpvNative.mpv_set_option_string(handle, "config", "no");
+            MpvNative.mpv_set_option_string(handle, "load-scripts", "no");
+            MpvNative.mpv_set_option_string(handle, "ytdl", "no");
+            if (MpvNative.mpv_initialize(handle) < 0)
+                return [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
+
+            return ParseAudioDeviceList(MpvNative.GetPropertyString(handle, "audio-device-list"), logger);
+        }
+        catch (Exception ex)
+        {
+            logger.Warn("MpvEngine", $"Failed to probe audio devices: {ex.Message}");
+            return [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
+        }
     }
 
     public IReadOnlyList<AudioDeviceInfo> GetAudioDevices()
@@ -421,7 +449,11 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
         if (handle is null)
             return [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
 
-        string? json = MpvNative.GetPropertyString(handle, "audio-device-list");
+        return ParseAudioDeviceList(MpvNative.GetPropertyString(handle, "audio-device-list"), _logger);
+    }
+
+    private static IReadOnlyList<AudioDeviceInfo> ParseAudioDeviceList(string? json, IAppLogger logger)
+    {
         if (string.IsNullOrWhiteSpace(json))
             return [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
 
@@ -450,7 +482,7 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _logger.Warn("MpvEngine", $"Failed to parse audio-device-list: {ex.Message}");
+            logger.Warn("MpvEngine", $"Failed to parse audio-device-list: {ex.Message}");
         }
 
         if (list.Count == 0)
@@ -464,6 +496,9 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
         var handle = GetValidHandle();
         if (handle is null) return;
         string target = string.IsNullOrWhiteSpace(deviceId) ? "auto" : deviceId.Trim();
+        if (string.Equals(_currentAudioDevice, target, StringComparison.OrdinalIgnoreCase))
+            return;
+        _currentAudioDevice = target;
         MpvNative.mpv_set_property_string(handle, "audio-device", target);
     }
 
@@ -471,6 +506,9 @@ public sealed class MpvEngine : IDisposable, IAsyncDisposable
     {
         var handle = GetValidHandle();
         if (handle is null) return;
+        if (_currentBitstreamEnabled == enabled)
+            return;
+        _currentBitstreamEnabled = enabled;
         MpvNative.mpv_set_property_string(handle, "audio-spdif", enabled ? "ac3,eac3,dts,dts-hd,truehd" : string.Empty);
     }
 

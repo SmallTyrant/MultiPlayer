@@ -42,6 +42,7 @@ public sealed partial class MainWindow : Window
     private readonly GitHubUpdateService _updateService = new("SmallTyrant", "MultiPlayer");
     private readonly MediaPaneFactory _paneFactory;
     private readonly CancellationTokenSource _windowLifetimeCts = new();
+    private readonly TaskCompletionSource _settingsReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private readonly DispatcherTimer _oscHideTimer;
     private readonly DispatcherTimer _statsTimer;
@@ -336,16 +337,23 @@ public sealed partial class MainWindow : Window
 
     private async Task LoadSettingsAsync()
     {
-        _settings = await _settingsStore.LoadSettingsAsync();
-        _presets = await _settingsStore.LoadPresetsAsync();
-        _localization.SetCulture(_settings.Language);
-        _audioPolicy.PreferredSingleModeOutput = _settings.SingleModeAudioOutput;
-        _audioPolicy.EnableSoftLimiter = _settings.EnableSoftLimiter;
-        _audioPolicy.EnableAutoGainInMultiView = _settings.EnableAutoGainInMultiView;
-        _audioPolicy.EnableTwoPaneStereoPan = _settings.EnableTwoPaneStereoPan;
-        _activeDexOrg = string.IsNullOrWhiteSpace(_settings.HolodexPreferredOrg) ? "Hololive" : _settings.HolodexPreferredOrg;
-        WindowHelper.SetAlwaysOnTop(this, _settings.AlwaysOnTop);
-        UpdateAudioBadges();
+        try
+        {
+            _settings = await _settingsStore.LoadSettingsAsync();
+            _presets = await _settingsStore.LoadPresetsAsync();
+            _localization.SetCulture(_settings.Language);
+            _audioPolicy.PreferredSingleModeOutput = _settings.SingleModeAudioOutput;
+            _audioPolicy.EnableSoftLimiter = _settings.EnableSoftLimiter;
+            _audioPolicy.EnableAutoGainInMultiView = _settings.EnableAutoGainInMultiView;
+            _audioPolicy.EnableTwoPaneStereoPan = _settings.EnableTwoPaneStereoPan;
+            _activeDexOrg = string.IsNullOrWhiteSpace(_settings.HolodexPreferredOrg) ? "Hololive" : _settings.HolodexPreferredOrg;
+            WindowHelper.SetAlwaysOnTop(this, _settings.AlwaysOnTop);
+            UpdateAudioBadges();
+        }
+        finally
+        {
+            _settingsReadyTcs.TrySetResult();
+        }
 
         // On initial startup in Single Mode with no loaded media, open the remembered Holodex/Nijidex screen automatically.
         if (!_launchedWithInitialFile &&
@@ -552,6 +560,10 @@ public sealed partial class MainWindow : Window
         _launchedWithInitialFile = true;
         HideStartupHolodex();
 
+        // Ensure persisted user settings (audio device, bitstream, subtitle style, folder playlist, resume)
+        // have finished loading before opening initial Explorer double-clicked files.
+        await _settingsReadyTcs.Task;
+
         var mediaFiles = paths
             .Where(p => VideoExtensions.Contains(Path.GetExtension(p)))
             .OrderBy(p => Path.GetFileName(p), NaturalStringComparer.Instance)
@@ -722,17 +734,8 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        // Query a short-lived engine instance if currently on EmptySlot / Startup Holodex
-        try
-        {
-            using var probe = new MultiPlayer.Engine.Mpv.MpvEngine(_logger);
-            probe.Initialize(16, 16, AudioOutputMode.WasapiShared);
-            return probe.GetAudioDevices();
-        }
-        catch
-        {
-            return [new AudioDeviceInfo("auto", "시스템 기본 출력 장치 (자동)")];
-        }
+        // Lightweight vo=null probe when currently on EmptySlot / Startup Holodex (no D3D11/gpu-next overhead)
+        return MultiPlayer.Engine.Mpv.MpvEngine.ProbeAudioDevices(_logger);
     }
 
     private WebView2EmbedPane CreateWebView2Pane()
@@ -2259,12 +2262,6 @@ public sealed partial class MainWindow : Window
             _cursorHidden = false;
         }
 
-        if (_displaySleepPrevented)
-        {
-            _displaySleepPrevented = false;
-            WindowHelper.SetPreventDisplaySleep(false);
-        }
-
         ResetOscHideTimer();
     }
 
@@ -2516,12 +2513,6 @@ public sealed partial class MainWindow : Window
         {
             WindowHelper.SetCursorVisible(true);
             _cursorHidden = false;
-        }
-
-        if (_displaySleepPrevented)
-        {
-            _displaySleepPrevented = false;
-            WindowHelper.SetPreventDisplaySleep(false);
         }
     }
 

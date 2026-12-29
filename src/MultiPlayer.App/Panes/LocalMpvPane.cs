@@ -323,7 +323,7 @@ public class LocalMpvPane : IMediaPaneViewHost
         if (_disposed) return;
         string prepared = await Task.Run(() => SubtitleLoaderService.PrepareSubtitleForPlayback(filePath), ct).ConfigureAwait(false);
         if (_disposed) return;
-        Engine.AddExternalSubtitle(prepared, selectImmediately: true);
+        Engine.AddExternalSubtitle(prepared, selectImmediately: true, alreadyPrepared: true);
         RefreshTracksSnapshot();
     }
 
@@ -555,7 +555,7 @@ public class LocalMpvPane : IMediaPaneViewHost
             for (int i = 0; i < matched.Count; i++)
             {
                 // Select the #1 highest-ranked match as primary; register additional matches so user can pick them as Primary or Secondary (Dual) subtitle!
-                Engine.AddExternalSubtitle(matched[i].Prepared, selectImmediately: i == 0);
+                Engine.AddExternalSubtitle(matched[i].Prepared, selectImmediately: i == 0, alreadyPrepared: true);
             }
 
             Engine.ApplySubtitleStyle(_activeSubtitleStyle with { Delay = TimeSpan.Zero });

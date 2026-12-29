@@ -457,6 +457,24 @@ public sealed class YouTubeAndStoreTests
     }
 
     [Fact]
+    public void SubtitleLoaderService_PreservesHtmlEncodedAngleBracketDialogueInSami()
+    {
+        const string sami = """
+        <SAMI>
+        <BODY>
+        <SYNC Start=1000><P Class=KRCC>&lt;전화벨 소리&gt;
+        <SYNC Start=3000><P Class=KRCC>&nbsp;
+        <SYNC Start=4000><P Class=KRCC><font color="#80DEEA">&lt;BGM: 오프닝&gt;</font>
+        </BODY>
+        </SAMI>
+        """;
+
+        string srt = SubtitleLoaderService.ConvertSamiToSrt(sami);
+        Assert.Contains("<전화벨 소리>", srt);
+        Assert.Contains("<font color=\"#80DEEA\"><BGM: 오프닝></font>", srt);
+    }
+
+    [Fact]
     public void BuildFolderPlaylist_SortsEpisodesInNaturalNumericOrder()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "multiplayer-playlist-" + Guid.NewGuid().ToString("N"));

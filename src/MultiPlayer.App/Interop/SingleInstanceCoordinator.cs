@@ -12,6 +12,7 @@ namespace MultiPlayer.App.Interop;
 /// </summary>
 internal static class SingleInstanceCoordinator
 {
+    private const int MaxPayloadBytes = 64 * 1024;
     private static Mutex? _instanceMutex;
     private static bool _ownsMutex;
     private static CancellationTokenSource? _pipeServerCts;
@@ -97,8 +98,8 @@ internal static class SingleInstanceCoordinator
         // Another primary instance is active -> forward command-line paths over Named Pipe
         try
         {
-            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
-            client.Connect(timeout: 1200);
+            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
+            client.Connect(timeout: 1500);
             string payload = JsonSerializer.Serialize(fileArgs);
             byte[] bytes = Encoding.UTF8.GetBytes(payload);
             client.Write(bytes, 0, bytes.Length);
@@ -108,13 +109,16 @@ internal static class SingleInstanceCoordinator
         catch
         {
             // If primary instance did not accept pipe connection (e.g. shutting down), allow launch
+            _instanceMutex?.Dispose();
+            _instanceMutex = null;
+            _ownsMutex = false;
             return true;
         }
     }
 
     public static void StartPipeListener(Action<IReadOnlyList<string>> onArgumentsReceived)
     {
-        if (_pipeServerCts is not null) return;
+        if (!_ownsMutex || _pipeServerCts is not null) return;
         _pipeServerCts = new CancellationTokenSource();
         var ct = _pipeServerCts.Token;
 
@@ -129,11 +133,14 @@ internal static class SingleInstanceCoordinator
                         PipeDirection.In,
                         maxNumberOfServerInstances: 4,
                         PipeTransmissionMode.Byte,
-                        PipeOptions.Asynchronous);
+                        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
 
                     await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
-                    using var reader = new StreamReader(server, Encoding.UTF8);
-                    string json = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+
+                    using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    readCts.CancelAfter(TimeSpan.FromSeconds(2));
+
+                    string json = await ReadBoundedUtf8Async(server, MaxPayloadBytes, readCts.Token).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(json))
                     {
                         var args = JsonSerializer.Deserialize<List<string>>(json) ?? [];
@@ -144,7 +151,7 @@ internal static class SingleInstanceCoordinator
                         onArgumentsReceived([]);
                     }
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     break;
                 }
@@ -154,6 +161,22 @@ internal static class SingleInstanceCoordinator
                 }
             }
         }, ct);
+    }
+
+    private static async Task<string> ReadBoundedUtf8Async(Stream stream, int maxBytes, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[4096];
+        int totalRead = 0;
+        while (totalRead < maxBytes)
+        {
+            int toRead = Math.Min(buffer.Length, maxBytes - totalRead);
+            int read = await stream.ReadAsync(buffer.AsMemory(0, toRead), ct).ConfigureAwait(false);
+            if (read <= 0) break;
+            ms.Write(buffer, 0, read);
+            totalRead += read;
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     public static void Shutdown()

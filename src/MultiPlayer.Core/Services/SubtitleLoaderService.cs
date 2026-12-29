@@ -100,6 +100,9 @@ public static partial class SubtitleLoaderService
     [GeneratedRegex(@"<[^>]+>", RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
     private static partial Regex HtmlTagRegex();
 
+    [GeneratedRegex(@"\uFFF9[^\uFFFB]*\uFFFB", RegexOptions.Compiled, matchTimeoutMilliseconds: 1500)]
+    private static partial Regex SamiTokenTagRegex();
+
     [GeneratedRegex(@"^[0-9a-fA-F]{6}$", RegexOptions.Compiled)]
     private static partial Regex BareHex6ColorRegex();
 
@@ -482,17 +485,19 @@ public static partial class SubtitleLoaderService
                 .Where(l => !string.IsNullOrWhiteSpace(l))
                 .ToList();
 
-            string cleaned = string.Join("\n", lines)
-                .Replace(TokOpen, '<')
-                .Replace(TokClose, '>');
+            string tokenized = string.Join("\n", lines);
 
-            // Verify there is visible text besides markup tags (so empty &nbsp; clear-cues stay empty!)
-            string plainCheck = HtmlTagRegex().Replace(cleaned, string.Empty).Trim('\u00A0', ' ', '\t', '\r', '\n');
+            // Verify there is visible text besides preserved styling tokens (without stripping decoded literal <...> dialogue like <전화벨 소리>!)
+            string plainCheck = SamiTokenTagRegex().Replace(tokenized, string.Empty).Trim('\u00A0', ' ', '\t', '\r', '\n');
             if (string.IsNullOrWhiteSpace(plainCheck))
             {
                 cues.Add((startMs, string.Empty));
                 continue;
             }
+
+            string cleaned = tokenized
+                .Replace(TokOpen, '<')
+                .Replace(TokClose, '>');
 
             // Close any unclosed inline style / font tags at the end of the cue
             for (int i = openInlineStack.Count - 1; i >= 0; i--)
@@ -662,8 +667,21 @@ public static partial class SubtitleLoaderService
 
         string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(originalPath)))[..12];
         string safeBase = Path.GetFileNameWithoutExtension(originalPath);
+        if (safeBase.Length > 60)
+            safeBase = safeBase[..60];
         string outPath = Path.Combine(tempDir, $"{safeBase}_{hash}{targetExt}");
-        File.WriteAllText(outPath, utf8Content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        string tmpPath = $"{outPath}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmpPath, utf8Content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        try
+        {
+            File.Move(tmpPath, outPath, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(tmpPath); } catch { }
+            if (!File.Exists(outPath))
+                File.WriteAllText(outPath, utf8Content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        }
         return outPath;
     }
 

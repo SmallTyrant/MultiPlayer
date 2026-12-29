@@ -58,11 +58,18 @@ public partial class App : Application
         {
             mw.DispatcherQueue.TryEnqueue(async () =>
             {
-                WindowHelper.BringToForeground(mw);
-                var validFiles = forwardedArgs.Where(File.Exists).ToList();
-                if (validFiles.Count > 0)
+                try
                 {
-                    await mw.OpenInitialFilesAsync(validFiles);
+                    WindowHelper.BringToForeground(mw);
+                    var validFiles = forwardedArgs.Where(File.Exists).ToList();
+                    if (validFiles.Count > 0)
+                    {
+                        await mw.OpenInitialFilesAsync(validFiles);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger?.Error("SingleInstance", "Failed to open forwarded media files", ex);
                 }
             });
         });
